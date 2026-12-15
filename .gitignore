@@ -20,3 +20,6 @@ generated-images/
 # apk 反编译中间产物：保留 apk 包与说明，别把解出来的几千个文件塞进库
 apk/decoded/
 apk/wxapkg/
+
+# 知识库原文 PDF（几十 MB 的官方出版物，本地留存不入库）
+backend/data/raw/pdf/
