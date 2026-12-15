@@ -16,6 +16,7 @@ dependencies = [
     # aiomysql 0.3.2 依赖 pymysql 1.x 的转义接口；1.2 起 escape_bytes_prefixed 变成占位字符串了
     "pymysql==1.1.1",
     "python-multipart>=0.0.34",
+    "redis>=8.2.1",
     "sqlalchemy>=2.0",
     "uvicorn>=0.56.0",
 ]
