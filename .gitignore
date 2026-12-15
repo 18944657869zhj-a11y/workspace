@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# 前端
+node_modules/
+frontend-vue/dist/
+
+# 环境变量（.env.example 保留）
+.env
+.env.*
+!.env.example
+
+# 本地产物与编辑器
+generated-images/
+.idea/
+
+# apk 反编译中间产物：保留 apk 包与说明，别把解出来的几千个文件塞进库
+apk/decoded/
+apk/wxapkg/

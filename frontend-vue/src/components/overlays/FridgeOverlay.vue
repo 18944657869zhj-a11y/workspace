@@ -1,7 +1,8 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { store, setStep, closeOverlay, STATE_LABEL } from '../../store'
-import { loadFridge, deleteFridgeItem, post, recipeListHtml } from '../../api'
+import { loadFridge, deleteFridgeItem, post, recipeListHtml, localDate, compressImage, safeJson, API_BASE } from '../../api'
+import { toast } from '../../ui'
 
 const fridge = ref({ items: [], counts: {} })
 const searchKw = ref('')
@@ -33,35 +34,69 @@ const hasItems = computed(() => (fridge.value.items || []).length > 0)
 
 const deleteItem = async (id) => { await deleteFridgeItem(id); loadData() }
 
+// 勾选（全选 / 单条）：原版是纯静态 checkbox，点了没有任何状态
+const checked = ref([])
+const toggleOne = (id) => {
+  const i = checked.value.indexOf(id)
+  if (i >= 0) checked.value.splice(i, 1)
+  else checked.value.push(id)
+}
+const allChecked = computed(
+  () => filteredItems.value.length > 0 && checked.value.length === filteredItems.value.length
+)
+const toggleAll = () => {
+  checked.value = allChecked.value ? [] : filteredItems.value.map((it) => it.id)
+}
+
 const goManual = () => {
   setStep('fridge', 'form')
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localDate()
   addedDate.value = today
   fProd.value = today
   fShelf.value = 7
   const d = new Date(Date.now() + 7 * 864e5)
-  fExp.value = d.toISOString().slice(0, 10)
+  fExp.value = localDate(d)
 }
 const updateExp = () => {
   const d = new Date(fProd.value || Date.now())
   d.setDate(d.getDate() + parseInt(fShelf.value || 0))
-  fExp.value = d.toISOString().slice(0, 10)
+  fExp.value = localDate(d)
+}
+// 拍照识别：识别出食材后后端直接批量入库，回来刷新列表即可
+const onPhoto = async (e) => {
+  if (!e.target.files.length) return
+  toast('正在识别食材…')
+  const fd = new FormData()
+  fd.append('image', await compressImage(e.target.files[0]))
+  const d = await safeJson(`${API_BASE}/fridge/recognize`, { method: 'POST', body: fd })
+  e.target.value = ''
+  if (d?.code === 0) {
+    await loadData()
+    setStep('fridge', 'main')
+    toast(`已识别 ${d.data.count} 件食材入库`)
+  } else {
+    toast(d?.message || '识别失败，可改用手动录入')
+  }
 }
 const saveFridge = async () => {
   const name = fName.value.trim()
-  if (!name) return alert('请填写食材名称')
-  await post('/fridge/ingredients', {
+  if (!name) return toast('请填写食材名称')
+  const payload = {
     name, quantity: fNote.value || '1 份', location: fLoc.value,
     expiry_date: fExp.value, category: fCat.value,
-  })
+  }
+  const d = await post('/fridge/ingredients', payload)
+  if (d?.code !== 0) return toast(d?.message || '保存失败，请重试')
+  await loadData()
+  fName.value = ''
   setStep('fridge', 'main')
-  loadData()
 }
 const clearStock = async () => {
   recipesVisible.value = true
   recipesHtml.value = '<div class="f-loading">🥝 正在根据临期食材想菜谱…</div>'
   const d = await post('/fridge/clear-stock-recipes')
-  recipesHtml.value = recipeListHtml(d.data)
+  recipesHtml.value =
+    d?.code === 0 ? recipeListHtml(d.data) : `<div class="f-empty">${d?.message || '菜谱生成失败，请重试'}</div>`
 }
 </script>
 
@@ -81,16 +116,14 @@ const clearStock = async () => {
         <div class="f-body">
           <div class="f-search"><input v-model="searchKw" placeholder="搜索冰箱里的食材..."><span>🔍</span></div>
           <div class="f-toolbar">
-            <label class="f-check"><input type="checkbox"> 全选</label>
-            <span class="f-sort">类型排序</span>
-            <span class="f-chip">类型 ▾</span><span class="f-chip">位置 ▾</span><span class="f-chip">保质期 ▾</span>
+            <label class="f-check"><input type="checkbox" :checked="allChecked" :disabled="!filteredItems.length" @change="toggleAll"> 全选</label>
           </div>
           <div class="f-counts">
             <span v-for="c in countChips" :key="c.state" :class="c.state">{{ c.label }} {{ c.count }}</span>
           </div>
           <div class="f-list">
             <div class="f-item" v-for="it in filteredItems" :key="it.id">
-              <input type="checkbox">
+              <input type="checkbox" :checked="checked.includes(it.id)" @change="toggleOne(it.id)">
               <span><b>{{ it.name }}</b> {{ it.quantity }} · {{ it.location }}</span>
               <span class="fi-state" :class="it.state">{{ STATE_LABEL[it.state] }} · 剩{{ it.days_left }}天</span>
               <span class="fi-del" @click="deleteItem(it.id)">✕</span>
@@ -112,7 +145,7 @@ const clearStock = async () => {
           <div class="hero-row"><div class="f-desc big">请拍摄【1 件食品】的图片，支持多图。建议顺序：①正面完整图、②生产日期信息和保质期</div><div class="hero-art">🥝</div></div>
         </div>
         <div class="f-body">
-          <label class="camera-btn"><input type="file" accept="image/*" hidden>📷 拍照/上传</label>
+          <label class="camera-btn"><input type="file" accept="image/*" hidden @change="onPhoto">📷 拍照/上传</label>
           <div class="sample-row">
             <div class="sample"><div class="sample-img">🥚</div><div class="sample-label">尽量拍到食品的正面整体哦</div></div>
             <div class="sample"><div class="sample-img">📅</div><div class="sample-label">如有生产/保质期也要拍到哦</div></div>

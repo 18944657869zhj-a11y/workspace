@@ -1,0 +1,259 @@
+"""业务表模型：餐食记录、餐食明细、冰箱食材。
+
+字段与原来 main.py 里的内存 dict 一一对应。
+所有表统一带审计字段与逻辑删除标记（见 AuditMixin），查询时必须过滤 is_deleted。
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.infra.db import Base
+
+
+class AuditMixin:
+    """审计 + 逻辑删除字段，所有业务表共用。
+
+    逻辑删除：is_deleted=1 表示已删除，物理行保留以便追溯；
+    deleted_at 记录删除时间，便于审计与恢复。
+    """
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), comment="创建时间"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), comment="最后更新时间"
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="创建人用户ID，NULL 表示系统写入"
+    )
+    updated_by: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="最后更新人用户ID，NULL 表示系统写入"
+    )
+    is_deleted: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", index=True, comment="逻辑删除标记：0未删除 1已删除"
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="逻辑删除时间，未删除为 NULL"
+    )
+
+
+class User(AuditMixin, Base):
+    """用户账号表。"""
+
+    __tablename__ = "users"
+    __table_args__ = {"comment": "用户账号表"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    username: Mapped[str] = mapped_column(String(50), unique=True, index=True, comment="登录用户名/手机号")
+    password_hash: Mapped[str] = mapped_column(String(200), comment="PBKDF2 密码哈希")
+    nickname: Mapped[str] = mapped_column(String(50), default="膳识家用户", comment="昵称")
+    avatar: Mapped[str] = mapped_column(String(20), default="🥬", comment="头像表情或URL")
+
+    profile: Mapped[UserProfile | None] = relationship(
+        back_populates="user", uselist=False, cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class UserProfile(AuditMixin, Base):
+    """用户健康档案：决定每日营养目标与食查查/膳食方案硬约束。"""
+
+    __tablename__ = "user_profiles"
+    __table_args__ = {"comment": "用户健康档案表"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True, comment="所属用户ID"
+    )
+    gender: Mapped[str] = mapped_column(String(10), default="female", comment="性别：male/female")
+    age: Mapped[int] = mapped_column(Integer, default=28, comment="年龄")
+    height_cm: Mapped[float] = mapped_column(Float, default=165.0, comment="身高(cm)")
+    weight_kg: Mapped[float] = mapped_column(Float, default=58.0, comment="体重(kg)")
+    activity_level: Mapped[str] = mapped_column(
+        String(20), default="light", comment="活动强度：sedentary/light/moderate/active"
+    )
+    goal: Mapped[str] = mapped_column(
+        String(30), default="balanced", comment="目标：balanced/fat_loss/sugar_control/three_highs/pregnancy"
+    )
+    allergens: Mapped[str] = mapped_column(Text, default="[]", comment="过敏原列表 JSON")
+    avoid_foods: Mapped[str] = mapped_column(Text, default="[]", comment="忌口食材列表 JSON")
+    preferences: Mapped[str] = mapped_column(Text, default="[]", comment="口味偏好 JSON")
+
+    user: Mapped[User] = relationship(back_populates="profile")
+
+
+class Meal(AuditMixin, Base):
+    """一顿饭（含多条明细）。"""
+
+    __tablename__ = "meals"
+    __table_args__ = {"comment": "餐食记录表：一行代表一餐"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True, comment="所属用户ID"
+    )
+    meal_date: Mapped[date] = mapped_column(Date, index=True, comment="用餐日期")
+    meal_type: Mapped[str] = mapped_column(
+        String(20), default="lunch", comment="餐次：breakfast早餐/lunch午餐/dinner晚餐/snack其他"
+    )
+    source: Mapped[str] = mapped_column(
+        String(20), default="recognition", comment="记录来源：recognition拍照识别/manual手动录入"
+    )
+
+    items: Mapped[list[MealItem]] = relationship(
+        back_populates="meal", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class MealItem(AuditMixin, Base):
+    """一道菜/一个食材的营养明细。"""
+
+    __tablename__ = "meal_items"
+    __table_args__ = {"comment": "餐食明细表：一餐下的每个食材及其营养"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    meal_id: Mapped[int] = mapped_column(
+        ForeignKey("meals.id", ondelete="CASCADE"), index=True, comment="所属餐食ID"
+    )
+    name: Mapped[str] = mapped_column(String(50), comment="食材/菜品名称")
+    category: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, comment="食材分类：谷薯/蔬果/肉蛋/其他"
+    )
+    weight_g: Mapped[float] = mapped_column(Float, default=0, comment="估算可食克重(g)")
+    calories: Mapped[float] = mapped_column(Float, default=0, comment="热量(kcal)")
+    protein_g: Mapped[float] = mapped_column(Float, default=0, comment="蛋白质(g)")
+    fat_g: Mapped[float] = mapped_column(Float, default=0, comment="脂肪(g)")
+    carbs_g: Mapped[float] = mapped_column(Float, default=0, comment="碳水化合物(g)")
+    fiber_g: Mapped[float] = mapped_column(Float, default=0, comment="膳食纤维(g)")
+
+    meal: Mapped[Meal] = relationship(back_populates="items")
+
+
+class FridgeItem(AuditMixin, Base):
+    """冰箱里的一件食材。"""
+
+    __tablename__ = "fridge_items"
+    __table_args__ = {"comment": "冰箱管家表：用户登记的库存食材"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True, comment="所属用户ID"
+    )
+    name: Mapped[str] = mapped_column(String(50), comment="食材名称")
+    quantity: Mapped[str] = mapped_column(String(30), default="1 份", comment="数量描述，如「1 份」「500g」")
+    location: Mapped[str] = mapped_column(
+        String(10), default="冷藏", comment="存放位置：冷藏/冷冻/常温"
+    )
+    category: Mapped[str] = mapped_column(
+        String(10), default="其他", comment="食材分类：谷薯/蔬果/肉蛋/豆奶/其他"
+    )
+    expiry_date: Mapped[date] = mapped_column(Date, index=True, comment="保质期截止日期")
+    added_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), comment="入库时间"
+    )
+
+
+class Ingredient(AuditMixin, Base):
+    """食材营养库：识别匹配的参照字典（只读参考数据，启动时全量载入内存）。
+
+    营养值统一为「每 100g 可食部」，与 domain 层 Ingredient.per_100g 对应。
+    """
+
+    __tablename__ = "ingredients"
+    __table_args__ = {"comment": "食材营养库：识别与营养换算的参照数据"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    name: Mapped[str] = mapped_column(
+        String(50), unique=True, index=True, comment="食材标准名，如「番茄」"
+    )
+    aliases: Mapped[str] = mapped_column(
+        Text, default="[]", comment="别名列表，JSON 数组字符串，如 [\"西红柿\",\"tomato\"]"
+    )
+    category: Mapped[str] = mapped_column(
+        String(20), index=True,
+        comment="分类：staple谷薯/vegetable_fruit蔬果/meat_egg肉蛋/other其他",
+    )
+    calories: Mapped[float] = mapped_column(Float, default=0, comment="每100g热量(kcal)")
+    protein_g: Mapped[float] = mapped_column(Float, default=0, comment="每100g蛋白质(g)")
+    fat_g: Mapped[float] = mapped_column(Float, default=0, comment="每100g脂肪(g)")
+    carbs_g: Mapped[float] = mapped_column(Float, default=0, comment="每100g碳水化合物(g)")
+    fiber_g: Mapped[float] = mapped_column(Float, default=0, comment="每100g膳食纤维(g)")
+    unit_weight_g: Mapped[float] = mapped_column(
+        Float, default=100, comment="一份参考重量(g)，识别未给出克重时用"
+    )
+    source: Mapped[str] = mapped_column(
+        String(100), default="中国食物成分表 第6版", comment="数据来源"
+    )
+
+
+class MealPlan(AuditMixin, Base):
+    """个性化膳食方案主表（一日或一周）。"""
+
+    __tablename__ = "meal_plans"
+    __table_args__ = {"comment": "个性化膳食方案主表"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, comment="所属用户ID"
+    )
+    plan_type: Mapped[str] = mapped_column(String(10), default="day", comment="day一日 / week一周")
+    start_date: Mapped[date] = mapped_column(Date, index=True, comment="方案开始日期")
+    goal: Mapped[str] = mapped_column(String(30), default="balanced", comment="生成时目标")
+    target_json: Mapped[str] = mapped_column(Text, default="{}", comment="每日营养目标 JSON")
+    summary_text: Mapped[str] = mapped_column(Text, default="", comment="方案总体建议")
+
+    items: Mapped[list[MealPlanItem]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class MealPlanItem(AuditMixin, Base):
+    """膳食方案中的单日单餐。"""
+
+    __tablename__ = "meal_plan_items"
+    __table_args__ = {"comment": "个性化膳食方案餐次明细表"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    plan_id: Mapped[int] = mapped_column(
+        ForeignKey("meal_plans.id", ondelete="CASCADE"), index=True, comment="所属方案ID"
+    )
+    day_index: Mapped[int] = mapped_column(Integer, default=1, comment="第几天（1~7）")
+    meal_type: Mapped[str] = mapped_column(String(20), comment="breakfast/lunch/dinner/snack")
+    dish_name: Mapped[str] = mapped_column(String(100), comment="菜品名称")
+    ingredients_json: Mapped[str] = mapped_column(Text, default="[]", comment="主要食材列表 JSON")
+    calories: Mapped[float] = mapped_column(Float, default=0, comment="估算热量(kcal)")
+    protein_g: Mapped[float] = mapped_column(Float, default=0, comment="蛋白质(g)")
+    fat_g: Mapped[float] = mapped_column(Float, default=0, comment="脂肪(g)")
+    carbs_g: Mapped[float] = mapped_column(Float, default=0, comment="碳水(g)")
+    tip: Mapped[str] = mapped_column(String(255), default="", comment="做法/搭配提示")
+
+    plan: Mapped[MealPlan] = relationship(back_populates="items")
+
+
+class WeeklyReport(AuditMixin, Base):
+    """营养周报缓存/归档表。"""
+
+    __tablename__ = "weekly_reports"
+    __table_args__ = {"comment": "营养周报记录表"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, comment="所属用户ID"
+    )
+    start_date: Mapped[date] = mapped_column(Date, index=True, comment="统计开始日期")
+    end_date: Mapped[date] = mapped_column(Date, index=True, comment="统计结束日期")
+    report_json: Mapped[str] = mapped_column(Text, default="{}", comment="周报结构化内容 JSON")

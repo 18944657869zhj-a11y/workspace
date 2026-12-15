@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from app.domain.models import NutritionFacts
-from app.services.nutrition_calc import aggregate, estimate_weight, scale_to_weight
-from app.services.ingredient_repo import IngredientRepository
+from app.domain.nutrition import aggregate, estimate_weight, scale_to_weight
+from app.modules.ingredient.repository import IngredientRepository
 
 
 @pytest.fixture(scope="module")

@@ -1,0 +1,23 @@
+"""知识问答接口的数据模型。"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=2, max_length=200, description="营养相关问题")
+    top_k: int = Field(default=4, ge=1, le=8, description="检索几条资料片段")
+
+
+class SourceOut(BaseModel):
+    ref: int = Field(description="引用编号，对应答案里的 [1][2]")
+    source: str = Field(description="来源文档")
+    section: str = Field(description="来源小节")
+    snippet: str = Field(description="片段原文")
+    score: float = Field(description="检索得分，越大越相关")
+
+
+class AskOut(BaseModel):
+    answer: str = Field(description="回答正文，含 [1][2] 引用标注")
+    sources: list[SourceOut] = Field(description="引用到的资料片段")

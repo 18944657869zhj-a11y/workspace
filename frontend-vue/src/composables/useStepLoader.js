@@ -1,25 +1,28 @@
 import { ref } from 'vue'
 
-// 分步 loading：逐项打勾（原 app.js runStepLoader 的响应式版本）
+// 真实进度条：由后端 stage 事件驱动，上一步真做完才会点亮下一步
 export function useStepLoader() {
   const html = ref('')
-  let timer = null
-  const run = (steps, done) => {
-    let i = 0
-    const render = () => {
-      html.value = steps
-        .map((s, idx) => `<div class="sl-item ${idx < i ? 'done' : idx === i ? 'active' : ''}">${idx < i ? '✓' : idx === i ? '➤' : '···'} ${s}</div>`)
-        .join('')
-    }
-    render()
-    timer = setInterval(() => {
-      i++
-      render()
-      if (i >= steps.length) {
-        clearInterval(timer)
-        setTimeout(done, 400)
-      }
-    }, 700)
+  const steps = ref([])
+
+  const render = () => {
+    html.value = steps.value
+      .map((s) => `<div class="sl-item ${s.state}">${s.state === 'done' ? '✓' : '➤'} ${s.text}</div>`)
+      .join('')
   }
-  return { html, run }
+  const stage = (text) => {
+    steps.value = steps.value.map((s) => ({ ...s, state: 'done' }))
+    steps.value.push({ text, state: 'active' })
+    render()
+  }
+  const finish = () => {
+    steps.value = steps.value.map((s) => ({ ...s, state: 'done' }))
+    render()
+  }
+  const reset = () => {
+    steps.value = []
+    render()
+  }
+
+  return { html, stage, finish, reset }
 }

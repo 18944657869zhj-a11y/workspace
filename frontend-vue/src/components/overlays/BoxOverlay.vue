@@ -1,19 +1,13 @@
 <script setup>
 import { ref } from 'vue'
 import { store, closeOverlay } from '../../store'
-import { API_BASE, boxResultHtml } from '../../api'
+import { boxResultHtml } from '../../api'
 
 const mood = ref('开心爽朗ing')
-const zodiac = ref('')
-const shengxiao = ref('')
-const mbti = ref('')
-const loading = ref(false)
 const resultHtml = ref('')
 
-const draw = async () => {
-  loading.value = true
-  const d = await fetch(`${API_BASE}/blind-box`).then((r) => r.json())
-  loading.value = false
+// 盲盒文案纯本地生成，不需要请求后端
+const draw = () => {
   resultHtml.value = boxResultHtml(mood.value)
 }
 </script>
@@ -31,18 +25,17 @@ const draw = async () => {
               <select v-model="mood"><option>开心爽朗ing</option><option>emo中</option><option>一般般</option></select>
             </div>
             <div class="form-row"><span>☀️ 太阳星座</span>
-              <select v-model="zodiac"><option value="">请选择</option><option>白羊座</option><option>狮子座</option><option>天秤座</option><option>双鱼座</option></select>
+              <select><option value="">请选择</option><option>白羊座</option><option>狮子座</option><option>天秤座</option><option>双鱼座</option></select>
             </div>
             <div class="form-row"><span>🐲 生肖属相</span>
-              <select v-model="shengxiao"><option value="">请选择</option><option>鼠</option><option>牛</option><option>虎</option><option>兔</option><option>龙</option><option>蛇</option><option>马</option><option>羊</option><option>猴</option><option>鸡</option><option>狗</option><option>猪</option></select>
+              <select><option value="">请选择</option><option>鼠</option><option>牛</option><option>虎</option><option>兔</option><option>龙</option><option>蛇</option><option>马</option><option>羊</option><option>猴</option><option>鸡</option><option>狗</option><option>猪</option></select>
             </div>
             <div class="form-row"><span>🎨 MBTI人格</span>
-              <select v-model="mbti"><option value="">请选择</option><option>ENTJ</option><option>INFP</option><option>ESFJ</option><option>INTJ</option><option>ENFP</option><option>ISTP</option></select>
+              <select><option value="">请选择</option><option>ENTJ</option><option>INFP</option><option>ESFJ</option><option>INTJ</option><option>ENFP</option><option>ISTP</option></select>
             </div>
           </div>
           <div class="box-note">盲盒提供的邪修玩法仅供娱乐，请勿作为科学的饮食指导方法，愿你每天开心！</div>
           <button class="btn btn-primary" style="margin-top:16px" @click="draw">抽盲盒菜单！</button>
-          <div class="f-loading" v-show="loading">🥝 正在为你抽卡…</div>
           <div v-html="resultHtml"></div>
         </div>
       </div>

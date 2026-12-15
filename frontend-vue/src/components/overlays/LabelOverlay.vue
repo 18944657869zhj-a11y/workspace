@@ -1,7 +1,8 @@
 <script setup>
 import { ref } from 'vue'
 import { store, setStep, closeOverlay } from '../../store'
-import { API_BASE, labelResultHtml } from '../../api'
+import { API_BASE, compressImage, safeJson, labelResultHtml } from '../../api'
+import { toast } from '../../ui'
 
 const resultHtml = ref('')
 const loading = ref(false)
@@ -10,15 +11,16 @@ const onFileChange = async (e) => {
   if (!e.target.files.length) return
   loading.value = true
   resultHtml.value = ''
+  const compressed = await compressImage(e.target.files[0])
   const fd = new FormData()
-  fd.append('image', e.target.files[0])
-  const d = await fetch(`${API_BASE}/label/check`, { method: 'POST', body: fd }).then((r) => r.json())
+  fd.append('image', compressed)
+  const d = await safeJson(`${API_BASE}/label/check`, { method: 'POST', body: fd })
   loading.value = false
-  if (d.code !== 0) return alert(d.message)
-  resultHtml.value = labelResultHtml(d.data)
+  if (d?.code === 0) resultHtml.value = labelResultHtml(d.data)
+  else resultHtml.value = `<div class="f-empty">${d?.message || '解读失败，请重试'}</div>`
 }
 
-const soon = (name) => alert(name + '：二期功能')
+const soon = (name) => toast(`${name}：二期功能，敬请期待`)
 </script>
 
 <template>

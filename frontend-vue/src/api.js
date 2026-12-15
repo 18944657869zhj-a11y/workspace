@@ -1,121 +1,240 @@
-import { store } from './store'
+import { clearAuth, setAuth, store } from './store'
 
-export const API_BASE = 'http://127.0.0.1:8000/api'
+export const API_BASE = import.meta.env.VITE_API_BASE || '/api'
+
+// 请求容错：自动注入 Bearer Token；401 时清理会话并唤起登录；网络失败兜底为 code:-1
+export const safeJson = async (url, opts = {}) => {
+  try {
+    const headers = { ...(opts.headers || {}) }
+    if (store.token && !headers.Authorization) {
+      headers.Authorization = `Bearer ${store.token}`
+    }
+    const r = await fetch(url, { ...opts, headers })
+    if (r.status === 401) {
+      clearAuth()
+      store.overlays.auth = true
+      return { code: 40100, unauthorized: true, data: null, message: '请先登录' }
+    }
+    return await r.json()
+  } catch {
+    return { code: -1, offline: true, data: null, message: '服务暂不可用，请检查网络或后端连接' }
+  }
+}
 
 export const post = (path, body) =>
-  fetch(API_BASE + path, {
+  safeJson(API_BASE + path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body || {}),
-  }).then((r) => r.json())
+  })
+
+export const put = (path, body) =>
+  safeJson(API_BASE + path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  })
+
+// 上传前客户端等比压缩图片（长边 <= 1600px），降低流量与 VLM 耗时
+export async function compressImage(file, maxSide = 1600, quality = 0.85) {
+  if (!file || !file.type?.startsWith('image/')) return file
+  try {
+    const bmp = await createImageBitmap(file)
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height))
+    if (scale >= 1 && file.size <= 1.5 * 1024 * 1024) {
+      bmp.close()
+      return file
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(bmp.width * scale)
+    canvas.height = Math.round(bmp.height * scale)
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height)
+    bmp.close()
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
+    return blob ? new File([blob], (file.name || 'photo').replace(/\.\w+$/, '.jpg'), { type: 'image/jpeg' }) : file
+  } catch {
+    return file
+  }
+}
 
 export const DISCLAIMER =
   '分析结果声明：以上分析结果均为AI分析返回结果，仅供参考，不具有营养学诊断、建议或处方意义。<br><br>AI训练和参考数据均基于：中国营养学会《中国居民膳食指南(2022)》《中国居民膳食营养素参考摄入量(2023)》、中国疾控中心营养与健康所《中国食物成分表》、国家卫健委食养指南、GB28050、USDA FoodData 等。'
 
-// ==================== mock 数据 ====================
-export function mockSummary() {
-  return {
-    actual: { calories: 414, protein_g: 17.9, fat_g: 18.4, carbs_g: 47, fiber_g: 2.4 },
-    target: { calories: 2000, protein_g: 60, fat_g: 50, carbs_g: 280, fiber_g: 25 },
-    achievement: { calories: 21, protein_g: 30, fat_g: 37, carbs_g: 17, fiber_g: 10 },
-    balance_score: 6.5,
-    happiness_index: 8.0,
-    ingredient_variety: { current: 3, target: 12, percent: 25 },
-  }
+// ==================== 鉴权与档案 ====================
+export async function authLogin(username, password) {
+  const d = await post('/auth/login', { username, password })
+  if (d?.code === 0) setAuth(d.data.access_token, d.data.user)
+  return d
 }
 
-export function mockMeals() {
-  return {
-    meals: [
-      {
-        meal_id: 2001,
-        meal_type: 'lunch',
-        source: 'recognition',
-        items: [
-          { name: '番茄炒蛋', category: '蔬果', weight_g: 200, calories: 240, protein_g: 14, fat_g: 18, carbs_g: 8, fiber_g: 2 },
-          { name: '米饭', category: '谷薯', weight_g: 150, calories: 174, protein_g: 3.9, fat_g: 0.4, carbs_g: 39, fiber_g: 0.4 },
-        ],
-      },
-    ],
-  }
+export async function authRegister(username, password, nickname) {
+  const d = await post('/auth/register', { username, password, nickname })
+  if (d?.code === 0) setAuth(d.data.access_token, d.data.user)
+  return d
 }
 
-export function mockRecognize() {
-  return {
-    balance_score: 8.5,
-    happiness_index: 9.0,
-    comment: '这一餐蛋白质充足，搭配了主食和蔬菜，营养均衡。蔬菜可以再加一份更佳。',
-    foods: [
-      { name: '番茄炒蛋', category: '蔬果', weight_g: 200, confidence: 0.92, nutrition: { calories: 240, protein_g: 14, fat_g: 18, carbs_g: 8, fiber_g: 2 } },
-      { name: '米饭', category: '谷薯', weight_g: 150, confidence: 0.95, nutrition: { calories: 174, protein_g: 3.9, fat_g: 0.4, carbs_g: 39, fiber_g: 0.4 } },
-    ],
-    summary: { calories: 414, protein_g: 17.9, fat_g: 18.4, carbs_g: 47, fiber_g: 2.4 },
+export async function authDemoLogin() {
+  const d = await post('/auth/demo', {})
+  if (d?.code === 0) setAuth(d.data.access_token, d.data.user)
+  return d
+}
+
+export async function loadProfile() {
+  const d = await safeJson(`${API_BASE}/profile`)
+  if (d?.code === 0) store.profile = d.data
+  return d
+}
+
+export async function saveProfile(payload) {
+  const d = await put('/profile', payload)
+  if (d?.code === 0) {
+    store.profile = d.data
+    await loadHome()
   }
+  return d
 }
 
 // ==================== 首页数据 ====================
 export async function loadHome() {
+  if (!store.token) return
+  const [s, m, t, f] = await Promise.all([
+    safeJson(`${API_BASE}/nutrition/summary`),
+    safeJson(`${API_BASE}/meals/today`),
+    safeJson(`${API_BASE}/nutrition/trend?days=7`),
+    safeJson(`${API_BASE}/fridge/alerts`),
+  ])
+  if (s?.code === 0) store.summary = s.data
+  if (m?.code === 0) store.meals = m.data.meals || []
+  if (t?.code === 0) store.trend = t.data
+  if (f?.code === 0) store.fridgeAlerts = f.data
+}
+
+export async function generateWeeklyReport() {
+  const d = await post('/nutrition/weekly-report', {})
+  return d
+}
+
+// ==================== 个性化膳食方案 ====================
+export async function loadLatestPlan() {
+  const d = await safeJson(`${API_BASE}/meal-plan/latest`)
+  if (d?.code === 0) store.mealPlan = d.data.plan
+  return d
+}
+
+export async function generateMealPlan(planType = 'day', useFridge = true) {
+  const d = await post('/meal-plan/generate', { plan_type: planType, use_fridge: useFridge })
+  if (d?.code === 0) store.mealPlan = d.data
+  return d
+}
+
+export async function replacePlanItem(itemId, reason = '换个口味') {
+  return post(`/meal-plan/items/${itemId}/replace`, { reason })
+}
+
+// 今日建议：当天摄入对照目标 + 膳食指南检索生成。失败返回 { offline, message }，由调用方降级
+export async function loadAdvice() {
+  const d = await safeJson(`${API_BASE}/nutrition/advice`)
+  return d?.code === 0 ? d.data : { offline: true, message: d?.message || '建议服务暂不可用' }
+}
+
+// ==================== 通用 ====================
+// 本地时区的 YYYY-MM-DD。toISOString 是 UTC，早上 8 点前会算成前一天
+export function localDate(date = new Date()) {
+  return date.toLocaleDateString('sv-SE')
+}
+
+// SSE 流式请求：逐事件回调（stage 真实进度 / delta 文本增量 / result 最终结果）
+// 返回 false 表示后端不可用，调用方走离线示例
+export async function streamPost(path, body, onEvent) {
   try {
-    const [summary, meals] = await Promise.all([
-      fetch(`${API_BASE}/nutrition/summary`).then((r) => r.json()).then((d) => d.data),
-      fetch(`${API_BASE}/meals/today`).then((r) => r.json()).then((d) => d.data),
-    ])
-    store.summary = summary
-    store.meals = meals.meals || []
+    const headers = store.token ? { Authorization: `Bearer ${store.token}` } : {}
+    const res = await fetch(`${API_BASE}${path}`, { method: 'POST', body, headers })
+    if (res.status === 401) {
+      clearAuth()
+      store.overlays.auth = true
+      return false
+    }
+    if (!res.ok || !res.body) return false
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let cut = buffer.indexOf('\n\n')
+      while (cut >= 0) {
+        const line = buffer.slice(0, cut).split('\n').find((l) => l.startsWith('data: '))
+        buffer = buffer.slice(cut + 2)
+        if (line) onEvent(JSON.parse(line.slice(6)))
+        cut = buffer.indexOf('\n\n')
+      }
+    }
+    return true
   } catch {
-    store.summary = mockSummary()
-    store.meals = mockMeals().meals || []
+    return false
   }
 }
 
 // ==================== 识图 ====================
-export async function recognize(file) {
-  try {
-    const fd = new FormData()
-    fd.append('image', file)
-    fd.append('meal_type', 'lunch')
-    const r = await fetch(`${API_BASE}/recognize/food`, { method: 'POST', body: fd })
-    const d = await r.json()
-    if (d.code !== 0) throw new Error(d.message)
-    return d.data
-  } catch {
-    await new Promise((r) => setTimeout(r, 1000))
-    return mockRecognize()
-  }
+// 按当前时间推断餐次，避免一律记成午餐
+export function guessMealType(now = new Date()) {
+  const hour = now.getHours()
+  if (hour >= 5 && hour < 10) return 'breakfast'
+  if (hour >= 10 && hour < 16) return 'lunch'
+  if (hour >= 16 && hour < 22) return 'dinner'
+  return 'snack'
 }
 
-export async function saveMeal(rec) {
-  try {
-    const r = await fetch(`${API_BASE}/meals`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        meal_date: new Date().toISOString().slice(0, 10),
-        meal_type: 'lunch',
-        source: 'recognition',
-        items: rec.foods.filter((f) => f.nutrition).map((f) => ({
-          name: f.name, category: f.category, weight_g: f.weight_g,
-          calories: f.nutrition.calories, protein_g: f.nutrition.protein_g,
-          fat_g: f.nutrition.fat_g, carbs_g: f.nutrition.carbs_g, fiber_g: f.nutrition.fiber_g,
-        })),
-      }),
-    }).then((r) => r.json())
-    if (r.code !== 0) throw new Error(r.message)
-    await loadHome()
-  } catch {
-    // 后端未就绪时仍本地追加，保证流程可演示
-    store.meals.push({
-      meal_type: 'lunch',
-      items: rec.foods.map((f) => ({ name: f.name, category: f.category, ...(f.nutrition || {}) })),
-    })
-  }
+export async function recognize(file, mealType = guessMealType()) {
+  const compressed = await compressImage(file)
+  const fd = new FormData()
+  fd.append('image', compressed)
+  fd.append('meal_type', mealType)
+  const d = await safeJson(`${API_BASE}/recognize/food`, { method: 'POST', body: fd })
+  if (d?.code === 0) return d.data
+  throw new Error(d?.message || '食物识别失败，请重试')
+}
+
+// 无图直接填：交给后端同一套匹配与营养换算，返回结构与拍照识别一致
+export async function analyzeManual(foods, mealType = guessMealType(), peopleCount = 1) {
+  const d = await post('/recognize/manual', {
+    meal_type: mealType,
+    people_count: peopleCount,
+    foods: foods.map((f) => ({
+      name: f.name,
+      weight_g: Number(f.weight_g) || 0,
+      quantity: f.quantity || '',
+      unit: f.unit || '',
+      ingredients: f.ingredients || '',
+    })),
+  })
+  if (d?.code === 0) return d.data
+  throw new Error(d?.message || '分析失败，请重试')
+}
+
+export async function saveMeal(rec, mealType = guessMealType()) {
+  const d = await post('/meals', {
+    meal_date: localDate(),
+    meal_type: mealType,
+    source: 'recognition',
+    items: rec.foods.filter((f) => f.nutrition).map((f) => ({
+      name: f.name, category: f.category, weight_g: f.weight_g,
+      calories: f.nutrition.calories, protein_g: f.nutrition.protein_g,
+      fat_g: f.nutrition.fat_g, carbs_g: f.nutrition.carbs_g, fiber_g: f.nutrition.fiber_g,
+    })),
+  })
+  if (d?.code === 0) return loadHome()
+  throw new Error(d?.message || '保存失败，请重试')
 }
 
 // ==================== 四季折线图 ====================
-export function trendSvgHtml() {
-  const days = 7
-  const happy = [30, 45, 40, 60, 55, 70, 65]
-  const balance = [40, 50, 45, 55, 65, 60, 75]
+export function trendSvgHtml(points) {
+  const list = Array.isArray(points) && points.length >= 2 ? points : null
+  const days = list ? list.length : 7
+  const happy = list ? list.map((p) => (p.happiness_index || 0) * 10) : [0, 0, 0, 0, 0, 0, 0]
+  const balance = list ? list.map((p) => (p.balance_score || 0) * 10) : [0, 0, 0, 0, 0, 0, 0]
   const W = 300, H = 160
   const pt = (arr) => arr.map((v, i) => `${(i / (days - 1)) * (W - 10) + 5},${H - 10 - (v / 100) * (H - 20)}`).join(' ')
   return `
@@ -138,41 +257,37 @@ export function weekDays() {
   })
 }
 
+// ==================== 营养知识问答（RAG） ====================
+// 成功返回 { answer, sources }；失败返回 { offline: true, message }，由调用方提示
+export async function askKnowledge(question, topK = 4) {
+  const d = await post('/knowledge/ask', { question, top_k: topK })
+  if (d?.code === 0) return d.data
+  return { offline: true, message: d?.message || '问答服务暂不可用' }
+}
+
 // ==================== 冰箱 ====================
 export async function loadFridge() {
-  try {
-    const d = await fetch(`${API_BASE}/fridge/ingredients`).then((r) => r.json())
-    return d.data
-  } catch {
-    return { items: [], counts: {} }
-  }
+  const d = await safeJson(`${API_BASE}/fridge/ingredients`)
+  return d?.code === 0 ? d.data : { items: [], counts: {} }
 }
 
-export async function deleteFridgeItem(id) {
-  try {
-    await fetch(`${API_BASE}/fridge/ingredients/${id}`, { method: 'DELETE' })
-  } catch {
-    /* 后端未就绪时忽略错误 */
-  }
-}
+export const deleteFridgeItem = (id) =>
+  safeJson(`${API_BASE}/fridge/ingredients/${id}`, { method: 'DELETE' })
 
 // ==================== 动态结果 HTML 生成（供组件 v-html 渲染，与原版逐字一致） ====================
+// 菜谱卡片：备菜单（带热量/耗时）与出菜单（只列食材）共用
+const recipeCardHtml = (r, withMeta) =>
+  `<div class="recipe-card"><div class="recipe-name">${r.name}</div>` +
+  (withMeta ? `<div class="recipe-meta">🔥 ${r.calories} kcal · ⏱ ${r.time_min} 分钟 · ${r.difficulty || ''}</div>` : '') +
+  `<div class="recipe-ing">${withMeta ? '🧺' : '食材：'} ${(r.ingredients || []).map((i) => `${i.name} ${i.amount}`).join('、')}</div>` +
+  `<ol class="recipe-steps">${(r.steps || []).map((s) => `<li>${s}</li>`).join('')}</ol></div>`
+
 export function recipeListHtml(data) {
   const list = data.recipes || []
   return (
     (list.length ? '' : `<div class="f-empty">${data.tip || '暂无菜谱'}</div>`) +
     (data.tip && list.length ? `<div class="recipe-tip">💡 ${data.tip}</div>` : '') +
-    list
-      .map(
-        (r) => `
-      <div class="recipe-card">
-        <div class="recipe-name">${r.name}</div>
-        <div class="recipe-meta">🔥 ${r.calories} kcal · ⏱ ${r.time_min} 分钟 · ${r.difficulty || ''}</div>
-        <div class="recipe-ing">🧺 ${(r.ingredients || []).map((i) => `${i.name} ${i.amount}`).join('、')}</div>
-        <ol class="recipe-steps">${(r.steps || []).map((s) => `<li>${s}</li>`).join('')}</ol>
-      </div>`
-      )
-      .join('')
+    list.map((r) => recipeCardHtml(r, true)).join('')
   )
 }
 
@@ -213,10 +328,7 @@ export function cookResultHtml(r, people) {
     `    已用食材统计：本套菜品共使用了你提供的食材<br>估计总成本：约65元<br>建议加购食材：大米、青椒、土豆、大葱、生姜、生抽、盐<br>` +
     `    以下菜品建议制作顺序：先焖米饭，再准备配菜。<br>估计总时长：约45分钟</div>` +
     (r.recipes || [])
-      .map(
-        (x) =>
-          `<div class="recipe-card"><div class="recipe-name">${x.name}</div><div class="recipe-ing">食材：${(x.ingredients || []).map((i) => `${i.name} ${i.amount}`).join('、')}</div><ol class="recipe-steps">${(x.steps || []).map((s) => `<li>${s}</li>`).join('')}</ol></div>`
-      )
+      .map((x) => recipeCardHtml(x, false))
       .join('') +
     `<div class="rz-actions"><button class="btn btn-dark half">分享到微信</button><button class="btn btn-primary half">回到首页</button></div><div class="disclaimer">${DISCLAIMER}</div>`
   )
@@ -244,7 +356,7 @@ export function rzFoodsHtml(result) {
       .map(
         (f) => `
       <div class="rz-food-item">
-        <div><div class="rz-food-name">${f.name}</div><div class="rz-food-sub">${f.category || '未匹配'} · ${f.weight_g}g${f.confidence ? ` · 置信 ${Math.round(f.confidence * 100)}%` : ''}</div></div>
+        <div><div class="rz-food-name">${f.name}</div><div class="rz-food-sub">${f.note ? f.note + ' · ' : ''}${f.category || '未匹配'} · ${f.weight_g}g${f.confidence && f.confidence < 1 ? ` · 置信 ${Math.round(f.confidence * 100)}%` : ''}</div></div>
         <b>${f.nutrition ? f.nutrition.calories + ' kcal' : '待换算'}</b>
       </div>`
       )

@@ -1,7 +1,8 @@
 <script setup>
 import { ref } from 'vue'
 import { store, closeOverlay } from '../../store'
-import { post, cookResultHtml } from '../../api'
+import { streamPost } from '../../api'
+import { toast } from '../../ui'
 import { useStepLoader } from '../../composables/useStepLoader'
 
 const people = ref('2人')
@@ -9,9 +10,42 @@ const meal = ref('午餐')
 const skill = ref('新手')
 const skillModal = ref(false)
 const loading = ref(false)
-const resultHtml = ref('')
+const draft = ref('')
+const followup = ref('')
+// 一段对话一个 thread_id：同一 thread 下的追问，后端会把上一版菜单一起带上
+const threadId = ref('')
 
-const { html: loaderHtml, run } = useStepLoader()
+// 食材选择：点击分类里的食材 → 变成标签进入搜索框区域
+const searchText = ref('')
+const selected = ref([])
+const collapsed = ref([])
+
+const ING_CATEGORIES = [
+  { title: '🥣 谷薯类', items: ['大米', '面粉', '面条', '玉米', '小米', '糯米', '米粉', '米线', '粿条'] },
+  { title: '🥬 蔬果类', items: ['番茄', '黄瓜', '胡萝卜', '西兰花', '菠菜', '洋葱', '土豆', '青椒', '茄子'] },
+  { title: '🥩 肉蛋类', items: ['鸡胸肉', '鸡蛋', '猪瘦肉', '牛肉', '羊肉', '虾', '草鱼', '三文鱼'] },
+  { title: '🥛 豆奶类', items: ['豆腐', '豆浆', '黄豆', '牛奶', '酸奶', '花生', '核桃'] },
+  { title: '🧂 调味配料', items: ['大蒜', '生姜', '大葱', '生抽', '蚝油', '盐', '食用油'] },
+]
+
+const toggleIng = (name) => {
+  const i = selected.value.indexOf(name)
+  if (i >= 0) selected.value.splice(i, 1)
+  else selected.value.push(name)
+}
+const isCollapsed = (title) => collapsed.value.includes(title)
+const toggleCat = (title) => {
+  const i = collapsed.value.indexOf(title)
+  if (i >= 0) collapsed.value.splice(i, 1)
+  else collapsed.value.push(title)
+}
+// 搜索框输入时对食材做即时过滤
+const matchIng = (name) => {
+  const kw = searchText.value.trim()
+  return !kw || name.includes(kw)
+}
+
+const { html: loaderHtml, stage, finish, reset } = useStepLoader()
 
 const SKILLS = {
   摊手: { quote: '我："厨房与我无关，开火就算成功。"<br>别指望我，外卖才是真爱。', dishes: '招牌菜：泡面、外卖、即食快餐' },
@@ -23,13 +57,60 @@ const skillKeys = ['摊手', '新手', '能手', '大师']
 const skillQuote = () => SKILLS[skill.value].quote
 const skillDishes = () => SKILLS[skill.value].dishes
 
-const start = async () => {
-  loading.value = true
-  const steps = ['收集整理食材信息', '评估人数和场景需要', '分析营养和口味', '根据厨艺选菜', '制作菜谱', '交给饭搭子，即将呈现']
-  const d = await post('/what-to-eat/recipes', { meal_type: meal.value, people_count: parseInt(people.value) })
-  await new Promise((resolve) => run(steps, resolve))
+const newThread = () => {
+  threadId.value = crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+// 出菜单与追问共用，区别只在 followup 是否为空
+const runStream = async (followupText = '') => {
+  const body = new FormData()
+  body.append('meal_type', meal.value)
+  body.append('people_count', parseInt(people.value))
+  body.append('ingredients', selected.value.join('、'))
+  body.append('skill', skill.value)
+  body.append('thread_id', threadId.value)
+  if (followupText) body.append('followup', followupText)
+  let streaming = false
+  const streamed = await streamPost('/what-to-eat/recipes/stream', body, (ev) => {
+    if (ev.type === 'stage') stage(ev.name)
+    else if (ev.type === 'delta') {
+      draft.value += ev.text
+      if (!streaming) {
+        streaming = true
+        loading.value = false
+      }
+    } else if (ev.type === 'error') toast(ev.message || '生成失败，请重试')
+  })
+  finish()
   loading.value = false
-  resultHtml.value = cookResultHtml(d.data, people.value)
+  return streamed && streaming
+}
+
+const start = async () => {
+  if (!selected.value.length) {
+    toast('请先在上方选择至少一种食材')
+    return
+  }
+  newThread()
+  reset()
+  loading.value = true
+  draft.value = ''
+  const ok = await runStream()
+  if (!ok) toast('菜单生成失败，请稍后重试')
+}
+
+// 追问：同一 thread 下继续，后端会带着上一版菜单改
+const askMore = async () => {
+  const question = followup.value.trim()
+  if (!question) return
+  followup.value = ''
+  reset()
+  loading.value = true
+  draft.value += `\n\n—— ${question} ——\n`
+  const ok = await runStream(question)
+  if (!ok) toast('追问失败，请稍后重试')
 }
 </script>
 
@@ -45,31 +126,37 @@ const start = async () => {
             <div class="mi-picker"><span>🍚</span><select v-model="meal"><option>早餐</option><option>午餐</option><option>晚餐</option></select><i>▾</i></div>
             <div class="mi-picker" @click="skillModal = true"><span>👨‍🍳</span><b>{{ skill }}</b><i>▾</i></div>
           </div></div>
-          <div class="f-search"><input placeholder="输入食材名称，如：牛肉"><span>🔍</span></div>
-          <div class="ing-category">
-            <div class="ing-cat-title">🥣 谷薯类 <span>▴</span></div>
-            <div class="ing-tags"><span>大米</span><span>面粉</span><span>面条</span><span>玉米</span><span>小米</span><span>糯米</span><span>米粉</span><span>米线</span><span>粿条</span></div>
+          <div class="f-search wrap">
+            <span class="sel-chip" v-for="s in selected" :key="s">{{ s }}<i @click.stop="toggleIng(s)">×</i></span>
+            <input v-model="searchText" placeholder="点下方食材，或输入名称筛选">
+            <span>🔍</span>
           </div>
-          <div class="ing-category">
-            <div class="ing-cat-title">🥬 蔬果类 <span>▾</span></div>
-            <div class="ing-tags"><span>番茄</span><span>黄瓜</span><span>胡萝卜</span><span>西兰花</span><span>菠菜</span><span>洋葱</span><span>土豆</span><span>青椒</span><span>茄子</span></div>
+          <div class="ing-category" v-for="cat in ING_CATEGORIES" :key="cat.title">
+            <div class="ing-cat-title" @click="toggleCat(cat.title)">
+              {{ cat.title }} <span>{{ isCollapsed(cat.title) ? '▾' : '▴' }}</span>
+            </div>
+            <div class="ing-tags" v-show="!isCollapsed(cat.title)">
+              <span
+                v-for="ing in cat.items"
+                :key="ing"
+                v-show="matchIng(ing)"
+                :class="{ on: selected.includes(ing) }"
+                @click="toggleIng(ing)"
+              >{{ ing }}</span>
+            </div>
           </div>
-          <div class="ing-category">
-            <div class="ing-cat-title">🥩 肉蛋类 <span>▾</span></div>
-            <div class="ing-tags"><span>鸡胸肉</span><span>鸡蛋</span><span>猪瘦肉</span><span>牛肉</span><span>羊肉</span><span>虾</span><span>草鱼</span><span>三文鱼</span></div>
-          </div>
-          <div class="ing-category">
-            <div class="ing-cat-title">🥛 豆奶类 <span>▾</span></div>
-            <div class="ing-tags"><span>豆腐</span><span>豆浆</span><span>黄豆</span><span>牛奶</span><span>酸奶</span><span>花生</span><span>核桃</span></div>
-          </div>
-          <div class="ing-category">
-            <div class="ing-cat-title">🧂 调味配料 <span>▾</span></div>
-            <div class="ing-tags"><span>大蒜</span><span>生姜</span><span>大葱</span><span>生抽</span><span>蚝油</span><span>盐</span><span>食用油</span></div>
-          </div>
-          <div class="f-footbtns"><button class="btn btn-dark half">上一步</button><button class="btn btn-primary half" @click="start">出菜单！</button></div>
+          <div class="f-footbtns"><button class="btn btn-dark half" @click="closeOverlay('cook')">上一步</button><button class="btn btn-primary half" @click="start">出菜单！</button></div>
           <div class="ticket-bar">饭票：使用1/可用 <b>3</b></div>
           <div class="f-loading" v-show="loading" v-html="loaderHtml"></div>
-          <div v-html="resultHtml"></div>
+          <pre class="eat-stream" v-show="!loading">{{ draft }}</pre>
+          <div class="f-search wrap" v-show="!loading && draft">
+            <input
+              v-model="followup"
+              placeholder="不满意？再说一句：少放辣、换个更快的做法…"
+              @keyup.enter="askMore"
+            >
+            <span @click="askMore">➤</span>
+          </div>
         </div>
       </div>
 

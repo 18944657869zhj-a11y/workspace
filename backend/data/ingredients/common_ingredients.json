@@ -1,5 +1,5 @@
 [
-  {"id": 1, "name": "大米", "aliases": ["稻米", "米饭原料", "rice"], "category": "staple", "per_100g": {"calories": 346, "protein_g": 7.4, "fat_g": 0.8, "carbs_g": 77.9, "fiber_g": 0.7}, "unit_weight_g": 100},
+  {"id": 1, "name": "大米", "aliases": ["稻米", "米饭", "米饭原料", "rice"], "category": "staple", "per_100g": {"calories": 346, "protein_g": 7.4, "fat_g": 0.8, "carbs_g": 77.9, "fiber_g": 0.7}, "unit_weight_g": 100},
   {"id": 2, "name": "小米", "aliases": ["粟米", "millet"], "category": "staple", "per_100g": {"calories": 358, "protein_g": 9.0, "fat_g": 3.1, "carbs_g": 75.1, "fiber_g": 1.6}, "unit_weight_g": 100},
   {"id": 3, "name": "小麦粉", "aliases": ["面粉", "白面", "flour"], "category": "staple", "per_100g": {"calories": 344, "protein_g": 11.2, "fat_g": 1.5, "carbs_g": 73.6, "fiber_g": 2.1}, "unit_weight_g": 100},
   {"id": 4, "name": "面条", "aliases": ["挂面", "干面条", "noodles"], "category": "staple", "per_100g": {"calories": 284, "protein_g": 8.3, "fat_g": 0.7, "carbs_g": 61.9, "fiber_g": 1.5}, "unit_weight_g": 100},

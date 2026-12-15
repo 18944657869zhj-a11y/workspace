@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.domain.models import Category
-from app.services.ingredient_repo import IngredientRepository
+from app.modules.ingredient.repository import IngredientRepository
 
 
 @pytest.fixture(scope="module")

@@ -1,0 +1,127 @@
+"""分层缓存与滑动窗口限流：优先使用 Redis，未配置或不可达时自动降级为进程内 TTL 缓存。
+
+这样开发/单机测试无需强依赖 Redis 进程即可启动，生产环境配置 REDIS_URL 即刻切换为分布式缓存。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections import deque
+from typing import Any
+
+from app.core.config import get_settings
+from app.core.logging import get_logger
+
+logger = get_logger("cache")
+
+_lock = threading.Lock()
+_mem_cache: dict[str, tuple[float, str]] = {}
+_mem_rate: dict[str, deque[float]] = {}
+_redis_client: Any = None
+_redis_checked = False
+
+
+def _get_redis() -> Any | None:
+    global _redis_client, _redis_checked
+    if _redis_checked:
+        return _redis_client
+    _redis_checked = True
+    url = get_settings().redis_url.strip()
+    if not url:
+        return None
+    try:
+        import redis  # type: ignore[import-not-found]
+
+        client = redis.from_url(url, decode_responses=True, socket_connect_timeout=1.5)
+        client.ping()
+        _redis_client = client
+        logger.info("Redis 缓存已连接：%s", url)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Redis 不可用，降级为进程内缓存：%s", exc)
+        _redis_client = None
+    return _redis_client
+
+
+def cache_get(key: str) -> Any | None:
+    client = _get_redis()
+    if client is not None:
+        try:
+            raw = client.get(key)
+            return json.loads(raw) if raw is not None else None
+        except Exception:  # noqa: BLE001
+            pass
+    now = time.monotonic()
+    with _lock:
+        entry = _mem_cache.get(key)
+        if not entry:
+            return None
+        expires_at, raw = entry
+        if expires_at < now:
+            _mem_cache.pop(key, None)
+            return None
+        return json.loads(raw)
+
+
+def cache_set(key: str, value: Any, ttl_sec: int = 300) -> None:
+    raw = json.dumps(value, ensure_ascii=False)
+    client = _get_redis()
+    if client is not None:
+        try:
+            client.setex(key, ttl_sec, raw)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    with _lock:
+        _mem_cache[key] = (time.monotonic() + ttl_sec, raw)
+
+
+def cache_delete(key: str) -> None:
+    client = _get_redis()
+    if client is not None:
+        try:
+            client.delete(key)
+        except Exception:  # noqa: BLE001
+            pass
+    with _lock:
+        _mem_cache.pop(key, None)
+
+
+def redis_ready() -> bool:
+    """健康探活：没配 Redis 视为正常（已降级进程内缓存），配了就要能 ping 通。"""
+    client = _get_redis()
+    if client is None:
+        return not get_settings().redis_url.strip()
+    try:
+        return bool(client.ping())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def check_rate_limit(key: str, limit: int, window_sec: int = 60) -> bool:
+    """滑动窗口限流：返回 True 表示允许放行，False 表示超限。"""
+    if limit <= 0:
+        return True
+    now = time.time()
+    client = _get_redis()
+    if client is not None:
+        try:
+            pipe = client.pipeline()
+            pipe.zremrangebyscore(key, 0, now - window_sec)
+            pipe.zcard(key)
+            pipe.zadd(key, {f"{now}:{time.monotonic_ns()}": now})
+            pipe.expire(key, window_sec)
+            _, count, _, _ = pipe.execute()
+            return int(count) < limit
+        except Exception:  # noqa: BLE001
+            pass
+    with _lock:
+        q = _mem_rate.setdefault(key, deque())
+        cutoff = now - window_sec
+        while q and q[0] <= cutoff:
+            q.popleft()
+        if len(q) >= limit:
+            return False
+        q.append(now)
+        return True

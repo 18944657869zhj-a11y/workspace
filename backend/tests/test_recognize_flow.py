@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.ingredient_repo import IngredientRepository
-from app.services.vision_client import RecognizedFood
+from app.modules.ingredient.repository import IngredientRepository
+from app.modules.recognize.vision import RecognizedFood
 from app.workflows.recognize_flow import recognize_image
 
 

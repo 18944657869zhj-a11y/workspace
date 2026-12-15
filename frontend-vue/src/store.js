@@ -1,20 +1,65 @@
 import { reactive } from 'vue'
 
-// 全局响应式状态：替代原 app.js 的全局 state 对象
 export const store = reactive({
+  // ---- 鉴权 ----
+  token: localStorage.getItem('ssj_token') || '',
+  user: (() => {
+    try {
+      return JSON.parse(localStorage.getItem('ssj_user') || 'null')
+    } catch {
+      return null
+    }
+  })(),
+
   // ---- UI 状态 ----
   activeTab: 'home',
-  overlays: { meal: false, fridge: false, eat: false, cook: false, label: false, box: false },
+  overlays: {
+    auth: false,
+    meal: false,
+    fridge: false,
+    eat: false,
+    cook: false,
+    label: false,
+    box: false,
+    knowledge: false,
+    plan: false,
+    profileEdit: false,
+  },
   steps: { fridge: 'main', eat: 'main', cook: 'main', label: 'main', box: 'main' },
+
   // ---- 数据 ----
+  profile: null,
   summary: {
-    actual: {}, target: {}, achievement: {},
-    balance_score: 0, happiness_index: 0,
+    actual: {},
+    target: {},
+    achievement: {},
+    balance_score: 0,
+    happiness_index: 0,
     ingredient_variety: { current: 0, target: 12 },
   },
   meals: [],
+  trend: null,
+  mealPlan: null,
+  fridgeAlerts: { count: 0, alerts: [] },
   lastRecognize: null,
 })
+
+export function setAuth(token, user) {
+  store.token = token || ''
+  store.user = user || null
+  if (token) localStorage.setItem('ssj_token', token)
+  else localStorage.removeItem('ssj_token')
+  if (user) localStorage.setItem('ssj_user', JSON.stringify(user))
+  else localStorage.removeItem('ssj_user')
+}
+
+export function clearAuth() {
+  setAuth('', null)
+  store.profile = null
+  store.meals = []
+  store.trend = null
+  store.mealPlan = null
+}
 
 export const CAT_TARGET = { 谷薯: 3, 蔬果: 4, 肉蛋: 3, 其他: 2 }
 

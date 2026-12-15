@@ -123,6 +123,18 @@ body {
 .challenge-tags { display: flex; gap: 8px; margin-top: 12px; }
 .ch-tag { background: #f0f0ee; border-radius: 12px; padding: 8px 18px; font-size: 14px; color: var(--text-2); }
 
+/* 今日建议 */
+.advice-card .card-title { display: flex; align-items: center; justify-content: space-between; }
+.adv-refresh {
+  background: #f0f0ee; border: none; border-radius: 12px; padding: 5px 12px;
+  font-size: 12px; color: var(--text-2); cursor: pointer;
+}
+.adv-refresh:disabled { opacity: .5; }
+/* 复用的加载态自带大段留白，卡片里收紧 */
+.advice-card .f-loading { padding: 12px 0; }
+.adv-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.adv-offline { font-size: 12px; color: var(--text-2); }
+
 /* 三餐专属 */
 .ex-item {
   display: flex; justify-content: space-between; align-items: center;
@@ -254,7 +266,7 @@ body {
 }
 .rz-hint { font-size: 15px; font-weight: 600; color: var(--brand-deeper); flex: 1; }
 .rz-mascot { font-size: 52px; }
-.rz-section-title { font-size: 17px; font-weight: 700; margin: 16px 0 10px; padding-left: 6px; border-left: 4px solid var(--brand-dark); }
+.rz-section-title, .rz-title { font-size: 17px; font-weight: 700; margin: 16px 0 10px; padding-left: 6px; border-left: 4px solid var(--brand-dark); }
 .upload-box {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   padding: 34px; border-radius: 18px; cursor: pointer;
@@ -267,6 +279,7 @@ body {
 .rz-actions { display: flex; gap: 12px; margin-top: 10px; }
 .rz-actions.bottom { margin-top: 24px; }
 .rz-loading { text-align: center; padding: 50px 0; color: var(--text-2); font-size: 15px; }
+.rz-loading-sub { font-size: 12px; opacity: .6; margin-top: 8px; }
 .rz-indices { display: flex; gap: 12px; margin-top: 14px; }
 .rz-food-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .rz-food-item:last-child { border-bottom: none; }
@@ -274,6 +287,47 @@ body {
 .rz-food-sub { font-size: 12px; color: var(--text-2); }
 .rz-summary-row { display: flex; justify-content: space-between; padding: 6px 0; font-size: 14px; }
 .rz-summary-row b { color: var(--brand-dark); }
+
+/* 无图直接填：手填食物列表与新增弹层 */
+.mf-head { display: flex; align-items: center; justify-content: space-between; }
+.mf-head .card-title { margin-bottom: 0; }
+.mf-add {
+  background: var(--brand); color: var(--brand-dark); border: none;
+  border-radius: 14px; padding: 6px 12px; font-size: 13px; font-weight: 700;
+}
+.mf-empty { font-size: 13px; color: var(--text-2); line-height: 1.8; padding: 12px 0 4px; }
+.mf-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px;
+}
+.mf-row:last-child { border-bottom: none; }
+.mf-name { font-weight: 600; }
+.mf-sub { font-size: 12px; color: var(--text-2); margin-top: 3px; }
+.mf-del { color: var(--text-3); cursor: pointer; padding: 0 4px; }
+.mf-mask {
+  position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.35);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.mf-sheet {
+  background: #fff; border-radius: 18px; width: 100%; max-width: 420px;
+  padding: 16px; max-height: 86vh; overflow: auto;
+}
+.mf-sheet-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 16px; font-weight: 700; margin-bottom: 14px;
+}
+.mf-close { color: var(--text-3); cursor: pointer; }
+.mf-field { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.mf-field.top { align-items: flex-start; }
+.mf-field label { width: 76px; flex: none; font-size: 14px; color: var(--text-2); }
+.mf-field input, .mf-field textarea, .mf-field select {
+  flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px 12px; font-size: 14px; outline: none; font-family: inherit; background: #fff;
+}
+.mf-field select { flex: none; width: 84px; }
+.mf-tip { font-size: 12px; color: var(--text-2); line-height: 1.7; margin-bottom: 10px; }
+.mf-err { color: #d9534f; font-size: 13px; margin-bottom: 8px; }
+.mf-sheet-actions { display: flex; gap: 12px; }
 .card.comment p { font-size: 14px; color: var(--text-2); }
 .disclaimer { text-align: center; font-size: 12px; color: var(--text-3); margin: 14px 0; }
 
@@ -412,9 +466,17 @@ body {
 .entry-icon { font-size: 32px; }
 .box-note { font-size: 13px; color: var(--text-2); text-align: center; padding: 14px; }
 .ing-category { background: #fff; border-radius: 14px; margin-top: 12px; overflow: hidden; }
-.ing-cat-title { display: flex; justify-content: space-between; padding: 14px; font-weight: 700; background: #f7f8f2; }
+.ing-cat-title { display: flex; justify-content: space-between; padding: 14px; font-weight: 700; background: #f7f8f2; cursor: pointer; }
 .ing-tags { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; }
-.ing-tags span { background: #f0f0ee; border-radius: 12px; padding: 8px 14px; font-size: 13px; }
+.ing-tags span { background: #f0f0ee; border-radius: 12px; padding: 8px 14px; font-size: 13px; cursor: pointer; transition: background .15s, color .15s; }
+.ing-tags span.on { background: var(--brand); color: #323232; font-weight: 700; }
+/* 烹饪助手：已选食材以标签形式进入搜索框区域 */
+.f-search.wrap { flex-wrap: wrap; border-radius: 16px; align-items: center; }
+.sel-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--brand); color: #323232; border-radius: 12px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
+.sel-chip i { font-style: normal; cursor: pointer; font-size: 14px; line-height: 1; }
+.f-search.wrap input { min-width: 120px; }
+/* 全局轻提示 */
+.toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: rgba(0,0,0,.82); color: #fff; font-size: 13px; line-height: 1.5; padding: 10px 18px; border-radius: 20px; z-index: 999; pointer-events: none; max-width: 78%; text-align: center; }
 .ticket-bar { text-align: center; font-size: 12px; color: var(--text-2); margin-top: 10px; }
 .modal { position: fixed; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 480px; background: rgba(0,0,0,.5); z-index: 300; display: flex; align-items: center; justify-content: center; padding: 20px; }
 .modal-card { background: #fff; border-radius: 20px; padding: 24px 18px; width: 100%; max-width: 400px; text-align: center; position: relative; }
@@ -428,3 +490,18 @@ body {
 .skill-options span.on { color: var(--text); font-weight: 700; }
 .disclaimer { font-size: 12px; color: var(--text-3); text-align: center; padding: 16px; line-height: 1.6; }
 
+
+/* ============ 膳食指南问答（RAG） ============ */
+.kn-entry { font-size: 13px; color: var(--text-2); line-height: 1.7; }
+.kn-send { background: var(--brand); color: var(--brand-dark); border: none; border-radius: 16px; padding: 6px 14px; font-size: 13px; font-weight: 700; }
+.kn-send:disabled { opacity: .5; }
+.kn-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+.kn-chips .f-chip { font-size: 12px; cursor: pointer; }
+.kn-answer { font-size: 14px; line-height: 1.9; }
+.kn-source { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.kn-source-head { font-size: 12px; font-weight: 600; color: var(--brand-deeper); }
+.kn-score { float: right; font-weight: 400; opacity: .6; }
+.kn-snippet { margin-top: 4px; font-size: 12px; line-height: 1.7; color: var(--text-2); max-height: 66px; overflow: hidden; }
+
+/* 流式生成中的实时草稿 */
+.eat-stream { margin: 0; font-family: inherit; font-size: 14px; line-height: 1.95; color: var(--text); white-space: pre-wrap; word-break: break-word; }

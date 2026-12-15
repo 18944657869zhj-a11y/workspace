@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { store, CAT_TARGET, MEAL_LABEL, MEAL_TIME, MEAL_ICON, openOverlay } from '../../store'
+import { loadAdvice } from '../../api'
 
 const today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
 // 入口 feature key → overlay key：原版 FEATURE_OPEN 中 'cooking' 映射到 overlay-cook
@@ -32,13 +33,18 @@ const goalRows = [
   { cat: '肉蛋', name: '🥩 肉蛋' },
   { cat: '其他', name: '🥛 其他' },
 ]
-const nRows = computed(() => [
-  { label: '蛋白质', val: `${actual.value.protein_g || 0}g`, pct: `${achievement.value.protein_g || 0}%` },
-  { label: '膳食纤维', val: `${actual.value.fiber_g || 0}g`, pct: `${achievement.value.fiber_g || 0}%` },
-  { label: '碳水化合物', val: `${actual.value.carbs_g || 0}g`, pct: `${achievement.value.carbs_g || 0}%` },
-  { label: '脂肪', val: `${actual.value.fat_g || 0}g`, pct: `${achievement.value.fat_g || 0}%` },
-  { label: '热量', val: `${actual.value.calories || 0}kcal`, pct: `${achievement.value.calories || 0}%` },
-])
+// 营养明细行：标签 / 字段 / 单位
+const NUTRIENTS = [
+  ['蛋白质', 'protein_g', 'g'], ['膳食纤维', 'fiber_g', 'g'], ['碳水化合物', 'carbs_g', 'g'],
+  ['脂肪', 'fat_g', 'g'], ['热量', 'calories', 'kcal'],
+]
+const nRows = computed(() =>
+  NUTRIENTS.map(([label, key, unit]) => ({
+    label,
+    val: `${actual.value[key] || 0}${unit}`,
+    pct: `${achievement.value[key] || 0}%`,
+  }))
+)
 
 const defaultTags = ['小米粥', '茶叶蛋', '清炒白菜']
 const mealCards = computed(() =>
@@ -54,6 +60,26 @@ const streak = computed(() => store.meals.length)
 
 const exExpanded = ref(false)
 const exNames = ['维生素A', '维生素B1', '维生素B2', '钙', '铁', '锌', '镁', '钾', '膳食纤维']
+
+// 今日建议：只在用户点按钮时生成，进页面/刷新都不自动调（一次生成 2~10s，别让首页白等）
+const advLoading = ref(false)
+const advice = ref('')
+const advSources = ref([])
+const advOffline = ref('')
+
+const refreshAdvice = async () => {
+  if (advLoading.value) return
+  advLoading.value = true
+  advOffline.value = ''
+  const data = await loadAdvice()
+  advLoading.value = false
+  if (data?.offline) {
+    advOffline.value = data.message
+    return
+  }
+  advice.value = data.advice || ''
+  advSources.value = data.sources || []
+}
 </script>
 
 <template>
@@ -110,6 +136,28 @@ const exNames = ['维生素A', '维生素B1', '维生素B2', '钙', '铁', '锌'
       </div>
       <div class="challenge-tags">
         <span class="ch-tag">土豆</span><span class="ch-tag">鸡蛋</span>
+      </div>
+    </section>
+
+    <!-- 今日建议：当天摄入对照《中国居民膳食指南》，只由按钮触发，进页面不自动跑 -->
+    <section class="card advice-card">
+      <div class="card-title">
+        <span>🥝 今日建议</span>
+        <button class="adv-refresh" v-if="advice" :disabled="advLoading" @click="refreshAdvice">
+          {{ advLoading ? '生成中…' : '换一条' }}
+        </button>
+      </div>
+      <div class="f-loading" v-if="advLoading">正在对照膳食指南…</div>
+      <template v-else-if="advice">
+        <div class="kn-answer">{{ advice }}</div>
+        <div class="kn-source" v-for="src in advSources" :key="src.ref">
+          <div class="kn-source-head"><b>[{{ src.ref }}]</b> 《{{ src.source }}》· {{ src.section }}</div>
+        </div>
+      </template>
+      <div class="adv-empty" v-else>
+        <div class="kn-entry">按今天的记录检索《中国居民膳食指南》，告诉你下一餐该补什么。</div>
+        <button class="kn-send" @click="refreshAdvice">{{ advOffline ? '重试' : '生成建议' }}</button>
+        <div class="adv-offline" v-if="advOffline">{{ advOffline }}</div>
       </div>
     </section>
 
