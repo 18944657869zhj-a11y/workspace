@@ -15,6 +15,7 @@ import json
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
@@ -31,6 +32,8 @@ _SPARSE_FIELD = "sparse"
 _DENSE_PARAMS = {"metric_type": "L2", "params": {}}
 _SPARSE_PARAMS = {"metric_type": "BM25", "params": {}}
 _SPARSE_BONUS = 0.1  # 词面命中的加分幅度：够把同义块顶上一档，又不至于改写语义排序
+# 重排和 chat 走同一个 DashScope 网关，只换路径，少一个配置项
+_RERANK_PATH = "/api/v1/services/rerank/text-rerank/text-rerank"
 
 
 @dataclass(frozen=True)
@@ -105,8 +108,9 @@ def rerank(question: str, hits: list[Hit]) -> list[Hit]:
         },
         ensure_ascii=False,
     ).encode("utf-8")
+    base = urlparse(settings.dashscope_base_url)
     request = urllib.request.Request(
-        settings.rerank_url,
+        f"{base.scheme}://{base.netloc}{_RERANK_PATH}",
         data=payload,
         headers={
             "Authorization": f"Bearer {settings.dashscope_api_key}",

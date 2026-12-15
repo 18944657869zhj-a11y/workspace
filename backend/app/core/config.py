@@ -59,8 +59,7 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 5 * 1024 * 1024
     # 实测：相关问句混合分 0.17~0.76，无关问句约 0.006，阈值 0.15 只挡纯噪声
     rag_min_score: float = 0.15
-    # RAG 重排：key 为空或调用失败时自动跳过，退回混合检索排序
-    rerank_url: str = "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+    # RAG 重排：跟 chat 共用 DashScope host 与 key，key 为空或调用失败时自动跳过
     rerank_model: str = "gte-rerank-v2"
 
 
