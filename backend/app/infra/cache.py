@@ -34,7 +34,7 @@ def _get_redis() -> Any | None:
     try:
         import redis  # type: ignore[import-not-found]
 
-        client = redis.from_url(url, decode_responses=True, socket_connect_timeout=1.5)
+        client = redis.from_url(url, decode_responses=True, socket_connect_timeout=1.5, protocol=2)
         client.ping()
         _redis_client = client
         logger.info("Redis 缓存已连接：%s", url)
