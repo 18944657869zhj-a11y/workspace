@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     # 纯文本任务（菜谱、营养建议、知识问答）用小模型，快且够用
     chat_model: str = "qwen4-35b-a3b"
     # 图片任务（拍照识别、配料表、外卖单）才用多模态
-    vision_model: str = "qwen3.8-omni-flash"
+    vision_model: str = "qwen3.8-omni-flash-realtime"
 
     # 应用
     app_name: str = "膳识家复刻"
@@ -32,15 +32,18 @@ class Settings(BaseSettings):
     database_url: str = "mysql+pymysql://root:@127.0.0.1:3306/shanshijia?charset=utf8mb4"
 
     # 营养知识 RAG：Milvus 向量库（WSL 内 Docker）+ Ollama 本地嵌入模型
-    milvus_url: str = "http://127.0.0.1:19530"
-    # Milvus 的 database 层级（不是 collection），集合在哪个库就得连哪个库
+    milvus_url: str = "http://127.0.0.1:19530"    # Milvus 的 database 层级（不是 collection），集合在哪个库就得连哪个库
     milvus_db: str = "shanshijia"
-    milvus_collection: str = "shanshijia_knowledge"
+    # 当前语料 4 篇指南（高血压/高脂血症/糖尿病/肥胖）；GB 2760 超 MinerU 200 页上限、
+    # 其余三份国标以表格为主切不干净，均未入库。换集合只改这一处或写 MILVUS_COLLECTION
+    milvus_collection: str = "shanshijia_knowledge_v3"
     embedding_model: str = "qwen3-embedding:0.6b"
     embedding_dim: int = 1024
     # 用 127.0.0.1 而非 localhost：Windows 会把 localhost 解析成 IPv6(::1)，Ollama 只监听 IPv4
     ollama_base_url: str = "http://127.0.0.1:11434"
     rag_top_k: int = 4
+    # 官方 PDF → Markdown 走 MinerU 云端解析，key 留空时解析脚本直接报错
+    mineru_api_key: str = "sk-u0Al5Ek2jdrvq4CZzNmSa2eo0HZ48lwqsyQetED7qSSgL9gU"
 
     # 可观测性：Langfuse（自托管，WSL Docker）。key 留空则完全跳过 trace
     langfuse_public_key: str = ""
@@ -57,9 +60,11 @@ class Settings(BaseSettings):
 
     # 上传与 RAG 安全阈值
     max_upload_bytes: int = 5 * 1024 * 1024
-    # 实测：相关问句混合分 0.17~0.76，无关问句约 0.006，阈值 0.15 只挡纯噪声
-    rag_min_score: float = 0.15
+    # 融合分（Milvus WeightedRanker）实测：相关问句 0.65~0.80，无关问句约 0.34，取中间值
+    rag_min_score: float = 0.45
     # RAG 重排：跟 chat 共用 DashScope host 与 key，key 为空或调用失败时自动跳过
+    # 默认关闭（省一次外部调用）。要用重排就在 .env 里设 RERANK_ENABLED=true
+    rerank_enabled: bool = False
     rerank_model: str = "gte-rerank-v2"
 
 

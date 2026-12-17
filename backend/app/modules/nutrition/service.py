@@ -14,6 +14,7 @@ from app.domain.nutrition import balance_score
 from app.infra.tables import WeeklyReport as WeeklyReportRow
 from app.llm.json import invoke_json
 from app.modules.meals.repository import MealRepository
+from app.modules.nutrition.schemas import AdviceOut, WeeklyReportOut
 from app.modules.profile.service import ProfileService
 from app.rag import search, valid_refs
 
@@ -80,6 +81,11 @@ class NutritionService:
         target = self._user_target(user_id)
         return self._summary_for_date(date.today(), user_id, target)
 
+    def gap_labels(self, user_id: int) -> list[str]:
+        """今日未达 80% 的营养素中文名，供菜谱提示词使用。"""
+        summary = self.today_summary(user_id=user_id)
+        return [LABELS[key] for key, pct in summary["achievement"].items() if pct < 80]
+
     def trend(self, user_id: int, days: int = 7) -> dict[str, Any]:
         days = max(1, min(days, 30))
         target = self._user_target(user_id)
@@ -140,8 +146,7 @@ class NutritionService:
 _ADVICE_SYSTEM = (
     "你是营养师，依据《中国居民膳食指南（2022）》给用户当天饮食提改进建议。"
     "先点出最需要补的 1~2 项，再给具体到食物和份量的下一餐建议；资料里没有的数据不要编。"
-    "用简体中文口语化，200 字以内。只输出 JSON："
-    '{"advice": "建议正文，引用处标注 [1][2]", "used": [1, 2]}'
+    "用简体中文口语化，200 字以内。输出 advice 正文（引用标 [1][2]）与 used 序号列表。"
 )
 
 
@@ -171,6 +176,8 @@ def build_advice(summary: dict[str, Any]) -> dict[str, Any]:
             f"今日摄入（能量 kcal，其余 g）：{intake}。"
             f"食材种类 {summary['ingredient_variety']['current']} 种，"
             f"目标 {summary['ingredient_variety']['target']} 种。\n\n资料片段：\n{context}",
+            feature="nutrition_advice",
+            schema=AdviceOut,
         )
     except Exception as exc:  # noqa: BLE001
         raise AppException(f"建议生成失败：{exc}", code=50000, status_code=500) from exc
@@ -238,8 +245,10 @@ def build_weekly_report(trend_data: dict[str, Any]) -> dict[str, Any]:
     try:
         ai = invoke_json(
             "你是营养周报分析师，依据《中国居民膳食指南（2022）》给出简洁具体的下周饮食调整建议。"
-            '只输出 JSON：{"summary": "100字以内周报总结", "next_week_tips": ["建议1", "建议2", "建议3"]}',
+            "输出 summary（100 字内）与 next_week_tips（最多 3 条）。",
             f"本周统计：{summary_text}；超标项：{over_items or '无'}；不足项：{under_items or '无'}。",
+            feature="nutrition_weekly",
+            schema=WeeklyReportOut,
         )
         if ai.get("summary"):
             summary_text = str(ai["summary"]).strip()

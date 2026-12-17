@@ -1,7 +1,8 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { store, CAT_TARGET, MEAL_LABEL, MEAL_TIME, MEAL_ICON, openOverlay } from '../../store'
-import { loadAdvice } from '../../api'
+import {
+  store, CAT_TARGET, MEAL_LABEL, MEAL_TIME, MEAL_ICON, NUTRIENT_ROWS, openOverlay, applyPlan,
+} from '../../store'
 
 const today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
 // 入口 feature key → overlay key：原版 FEATURE_OPEN 中 'cooking' 映射到 overlay-cook
@@ -33,52 +34,49 @@ const goalRows = [
   { cat: '肉蛋', name: '🥩 肉蛋' },
   { cat: '其他', name: '🥛 其他' },
 ]
-// 营养明细行：标签 / 字段 / 单位
-const NUTRIENTS = [
-  ['蛋白质', 'protein_g', 'g'], ['膳食纤维', 'fiber_g', 'g'], ['碳水化合物', 'carbs_g', 'g'],
-  ['脂肪', 'fat_g', 'g'], ['热量', 'calories', 'kcal'],
-]
+// 营养明细：指标口径与档案页、周记共用 NUTRIENT_ROWS
 const nRows = computed(() =>
-  NUTRIENTS.map(([label, key, unit]) => ({
+  NUTRIENT_ROWS.map(({ key, label, unit }) => ({
     label,
     val: `${actual.value[key] || 0}${unit}`,
     pct: `${achievement.value[key] || 0}%`,
   }))
 )
 
-const defaultTags = ['小米粥', '茶叶蛋', '清炒白菜']
+// 三餐 · 日记：真实记录优先（吃了什么以用户记录为准），没有记录才回落到方案里的食材
 const mealCards = computed(() =>
   ['breakfast', 'lunch', 'dinner', 'snack'].map((type) => {
-    const meals = store.meals.filter((m) => m.meal_type === type)
-    const items = meals.flatMap((m) => m.items || [])
-    const kcal = items.reduce((sum, it) => sum + (it.calories || 0), 0)
-    const names = items.map((it) => it.name).slice(0, 4)
-    return { type, items: items.length, kcal, names, hasItems: items.length > 0 }
+    const items = store.meals.filter((m) => m.meal_type === type).flatMap((m) => m.items || [])
+    const plan = store.appliedPlan?.meals?.[type]
+    if (items.length) {
+      return {
+        type, source: 'record', count: items.length, dishes: [],
+        kcal: Math.round(items.reduce((sum, it) => sum + (it.calories || 0), 0)),
+        tags: [...new Set(items.map((it) => it.name))],
+      }
+    }
+    const tags = plan?.ingredients || []
+    return { type, source: tags.length ? 'plan' : 'none', count: 0, kcal: 0, tags, dishes: plan?.dishes || [] }
   })
 )
+const mealLabel = (m) => {
+  if (m.source === 'record') return `已录：${m.kcal} kcal · ${m.count} 项`
+  if (m.source === 'plan') return '今日方案（点标签可删改 · 实际记录优先）'
+  return '今日方案：'
+}
 const streak = computed(() => store.meals.length)
 
-const exExpanded = ref(false)
-const exNames = ['维生素A', '维生素B1', '维生素B2', '钙', '铁', '锌', '镁', '钾', '膳食纤维']
-
-// 今日建议：只在用户点按钮时生成，进页面/刷新都不自动调（一次生成 2~10s，别让首页白等）
-const advLoading = ref(false)
-const advice = ref('')
-const advSources = ref([])
-const advOffline = ref('')
-
-const refreshAdvice = async () => {
-  if (advLoading.value) return
-  advLoading.value = true
-  advOffline.value = ''
-  const data = await loadAdvice()
-  advLoading.value = false
-  if (data?.offline) {
-    advOffline.value = data.message
-    return
-  }
-  advice.value = data.advice || ''
-  advSources.value = data.sources || []
+// 点开某个餐次的方案标签：查看用了哪些食材，删掉不想吃的
+const sheetType = ref('')
+const sheet = computed(() => store.appliedPlan?.meals?.[sheetType.value] || null)
+const closeSheet = () => { sheetType.value = '' }
+const delTag = (name) => {
+  applyPlan(sheetType.value, sheet.value.dishes, sheet.value.ingredients.filter((n) => n !== name))
+  if (!sheet.value) closeSheet()
+}
+const clearMeal = () => {
+  applyPlan(sheetType.value, [], [])
+  closeSheet()
 }
 </script>
 
@@ -139,42 +137,6 @@ const refreshAdvice = async () => {
       </div>
     </section>
 
-    <!-- 今日建议：当天摄入对照《中国居民膳食指南》，只由按钮触发，进页面不自动跑 -->
-    <section class="card advice-card">
-      <div class="card-title">
-        <span>🥝 今日建议</span>
-        <button class="adv-refresh" v-if="advice" :disabled="advLoading" @click="refreshAdvice">
-          {{ advLoading ? '生成中…' : '换一条' }}
-        </button>
-      </div>
-      <div class="f-loading" v-if="advLoading">正在对照膳食指南…</div>
-      <template v-else-if="advice">
-        <div class="kn-answer">{{ advice }}</div>
-        <div class="kn-source" v-for="src in advSources" :key="src.ref">
-          <div class="kn-source-head"><b>[{{ src.ref }}]</b> 《{{ src.source }}》· {{ src.section }}</div>
-        </div>
-      </template>
-      <div class="adv-empty" v-else>
-        <div class="kn-entry">按今天的记录检索《中国居民膳食指南》，告诉你下一餐该补什么。</div>
-        <button class="kn-send" @click="refreshAdvice">{{ advOffline ? '重试' : '生成建议' }}</button>
-        <div class="adv-offline" v-if="advOffline">{{ advOffline }}</div>
-      </div>
-    </section>
-
-    <!-- 三餐 · 专属 -->
-    <section class="card">
-      <div class="card-head green">三餐 · 专属</div>
-      <div class="ex-list" v-if="!exExpanded">
-        <div class="ex-item"><span>优质蛋白</span><div><b>0.0g</b><i>0%</i></div></div>
-        <div class="ex-item"><span>维生素C</span><div><b>0.0mg</b><i>0%</i></div></div>
-        <div class="ex-item"><span>维生素D</span><div><b>0.0µg</b><i>0%</i></div></div>
-      </div>
-      <div class="ex-list" v-else>
-        <div class="ex-item" v-for="n in exNames" :key="n"><span>{{ n }}</span><div><b>0.0</b><i>0%</i></div></div>
-      </div>
-      <button class="ex-toggle" @click="exExpanded = !exExpanded">{{ exExpanded ? '收起所有' : '展开所有' }}</button>
-    </section>
-
     <!-- 三餐 · 日记 -->
     <section class="diary-section">
       <div class="diary-head"><span class="diary-badge">Dairy</span><h3>三餐 · 日记</h3></div>
@@ -183,13 +145,33 @@ const refreshAdvice = async () => {
         <div class="meal-card" v-for="m in mealCards" :key="m.type">
           <div class="m-title">{{ MEAL_ICON[m.type] }} {{ MEAL_LABEL[m.type] }}</div>
           <div class="m-time">推荐时段：{{ MEAL_TIME[m.type] }}</div>
-          <div class="m-label">{{ m.hasItems ? `已录：${m.kcal} kcal · ${m.items} 项` : '推荐菜谱：' }}</div>
-          <div class="m-tags">
-            <span class="m-tag" v-for="(n, i) in (m.hasItems ? m.names : defaultTags)" :key="i">{{ n }}</span>
+          <div class="m-label">{{ mealLabel(m) }}</div>
+          <div class="m-tags" :class="{ clickable: m.source === 'plan' }" @click="m.source === 'plan' && (sheetType = m.type)">
+            <span class="m-tag" v-for="(n, i) in m.tags" :key="i">{{ n }}</span>
+            <span class="m-tag-empty" v-if="!m.tags.length">还没有记录，去「吃什么呢」生成一套方案</span>
           </div>
           <button class="m-add" @click="openOverlay('meal')">+</button>
         </div>
       </div>
     </section>
+  </div>
+
+  <!-- 方案食材：查看 / 删改 / 取消采用 -->
+  <div class="mf-mask" v-if="sheetType" @click.self="closeSheet">
+    <div class="mf-sheet">
+      <div class="mf-sheet-head">
+        <span>{{ MEAL_ICON[sheetType] }} {{ MEAL_LABEL[sheetType] }} · 方案食材</span>
+        <span class="mf-close" @click="closeSheet">✕</span>
+      </div>
+      <div class="rr-note" v-if="sheet?.dishes?.length">菜名：{{ sheet.dishes.join('、') }}</div>
+      <div class="rr-ing">
+        <span class="rr-chip" v-for="n in sheet?.ingredients || []" :key="n">{{ n }}<i class="rr-chip-del" @click="delTag(n)">✕</i></span>
+      </div>
+      <div class="mf-tip">这些只是方案预填的食材建议，点了才删。真实吃了什么，以你拍照或手填记下的那一餐为准。</div>
+      <div class="mf-sheet-actions">
+        <button class="btn btn-dark half" @click="clearMeal">取消采用</button>
+        <button class="btn btn-primary half" @click="closeSheet">完成</button>
+      </div>
+    </div>
   </div>
 </template>

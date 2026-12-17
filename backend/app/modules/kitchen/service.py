@@ -8,16 +8,25 @@ from __future__ import annotations
 
 import random
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.ai.label import run_label_check
+from app.ai.recipe import stream_recipes as ai_stream_recipes
+from app.ai.recipe import suggest_recipes_sync
+from app.ai.recipe.types import RecipeContext
 from app.common.exceptions import AppException
 from app.common.sse import delta_event, result_event, stage_event
-from app.domain.nutrition import GUIDE, mock_recipes
-from app.graphs.context import fridge_stock, guide_context, recent_item_names, today_gaps
+from app.domain.nutrition import GUIDE
+from app.infra.db import session_scope
 from app.llm.json import invoke_json, invoke_vision_json, parse_json, stream_text
+from app.modules.additive import get_default_repo
+from app.modules.kitchen.recipe_context import build_recipe_context, guide_text, recent_item_names
+from app.modules.kitchen.schemas import CookingStepsOut, DishReplaceOut
+from app.modules.fridge.service import FridgeService
+from app.modules.nutrition.service import NutritionService
 
 _BLIND_BOX_POOL = [
     {"name": "番茄牛腩", "emoji": "🍅"},
@@ -30,22 +39,20 @@ _BLIND_BOX_POOL = [
     {"name": "玉米胡萝卜炖排骨", "emoji": "🌽"},
 ]
 
-# 非流式端点仍要结构化数据（供脚本与后续接口复用），流式端点见 app/graphs/recipe.py
-_JSON_RECIPE_RULES = (
-    "你是营养师和厨师。" + GUIDE
-    + "写 2-3 道家常菜，优先使用冰箱现有食材。只输出 JSON："
-    + '{"recipes": [{"name": "...", "calories": 0, "time_min": 0, "difficulty": "...", '
-    + '"ingredients": [{"name": "...", "amount": "..."}], "steps": ["..."]}], "tip": "一句营养建议"}'
+_COOKING_RULES = (
+    "你是专业厨师，生成清晰可跟做的分步烹饪流程，每步简短口语化。"
+    "字段：dish、prep、steps[{text,minutes,tip}]、total_minutes。"
 )
 
-_COOKING_RULES = (    "你是专业厨师，生成清晰可跟做的分步烹饪流程，每步简短口语化。只输出 JSON："
-    + '{"dish": "...", "prep": ["备料..."], "steps": [{"text": "...", "minutes": 0, "tip": "..."}], '
-    + '"total_minutes": 0}'
+_REPLACE_RULES = (
+    "你是营养师和厨师。" + GUIDE
+    + "只换一道菜：同一餐次下给一个替代菜，不能和原菜或已有菜品重名。"
+    + "字段：name、ingredients、amount、reason、time_min、calories、steps。"
 )
 
 
 def _stream_json(system: str, user: str, fallback: dict[str, Any]) -> Iterator[dict[str, Any]]:
-    """流式产出：先逐块发 delta，再发完整结果；解析失败退回兜底数据。"""
+    # shortcut: SSE 边生成边展示需要 token 流；structured_output 通常整包返回，故仍用文本流 + parse_json
     buffer = ""
     try:
         for piece in stream_text(system, user):
@@ -62,44 +69,98 @@ class KitchenService:
     def __init__(self, session: Session | None = None) -> None:
         self.session = session
 
-    def suggest_recipes(self, meal_type: str, people_count: int) -> dict[str, Any]:
-        """按餐次/人数生成菜谱，优先使用冰箱现有食材；AI 失败降级示例菜谱。"""
-        stock = fridge_stock()
-        try:
-            return invoke_json(
-                _JSON_RECIPE_RULES,
-                f"餐次：{meal_type}，人数：{people_count}。冰箱现有食材：{stock}。",
-            )
-        except Exception:  # noqa: BLE001
-            return mock_recipes(meal_type)
+    def suggest_recipes(self, meal_type: str, people_count: int, user_id: int) -> dict[str, Any]:
+        """与 SSE 共用 ai/recipe 入口。"""
+        if self.session is None:
+            raise AppException("缺少数据库会话", code=50000, status_code=500)
+        ctx = build_recipe_context(self.session, user_id, meal_type=meal_type)
+        return suggest_recipes_sync(user_id, meal_type, people_count, ctx=ctx)
 
-    def stream_cooking_steps(self, dish_name: str, ingredients: str) -> Iterator[dict[str, Any]]:
-        """烹饪流程：真查库存与历史 → 真检索做法提示 → 流式生成步骤。"""
-        yield stage_event("收集整理食材信息")
-        stock = fridge_stock()
+    @staticmethod
+    async def stream_recipes(
+        user_id: int,
+        meal_type: str,
+        people_count: int,
+        ingredients: str = "",
+        skill: str = "",
+        followup: str = "",
+        thread_id: str = "",
+        mode: str = "eat",
+        dishes: int = 3,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """SSE 入口：modules 组装上下文，再交给 ai.recipe。"""
+        if mode == "cook":
+            ctx = RecipeContext(fridge_text=ingredients or "（用户没指定，按家常菜搭配）")
+        else:
+            with session_scope() as session:
+                ctx = build_recipe_context(
+                    session, user_id, meal_type=meal_type, ingredients=ingredients
+                )
+        async for event in ai_stream_recipes(
+            user_id,
+            meal_type,
+            people_count,
+            ingredients,
+            skill,
+            followup,
+            thread_id,
+            mode,
+            dishes,
+            ctx=ctx,
+        ):
+            yield event
 
-        yield stage_event("评估人数和场景需要")
-        recent = recent_item_names(7)
+    def replace_dish(
+        self,
+        dish_name: str,
+        meal_type: str,
+        ingredients: str = "",
+        avoid: list[str] | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """单道菜换一换：一次结构化调用，返回替换后的那道菜。"""
+        user = (
+            f"原菜：{dish_name}（食材：{ingredients or '未提供'}）\n"
+            f"餐次：{meal_type}\n"
+            f"已有菜品（不要重复）：{'、'.join(avoid or []) or '无'}\n"
+            f"换菜要求：{reason or '换个口味'}"
+        )
+        return invoke_json(
+            _REPLACE_RULES, user, feature="kitchen_replace", schema=DishReplaceOut
+        )
 
-        yield stage_event("分析营养和口味")
-        gaps = today_gaps()
+    def stream_cooking_steps(
+        self, dish_name: str, ingredients: str, user_id: int
+    ) -> Iterator[dict[str, Any]]:
+        """烹饪流程：modules 查库拼上下文 → 流式生成步骤。"""
+        with session_scope() as session:
+            yield stage_event("收集整理食材信息")
+            stock = FridgeService(session).recipe_stock_text(user_id)
 
-        yield stage_event("根据厨艺选菜")
-        cookable = [name for name, _ in Counter(recent).most_common(5)]
+            yield stage_event("评估人数和场景需要")
+            recent = recent_item_names(session, user_id, 7)
 
-        yield stage_event("制作菜谱")
-        guide = guide_context(f"{dish_name} 少油少盐 烹饪")
+            yield stage_event("分析营养和口味")
+            gaps = NutritionService(session).gap_labels(user_id)
+
+            yield stage_event("根据厨艺选菜")
+            cookable = [name for name, _ in Counter(recent).most_common(5)]
+
+            yield stage_event("制作菜谱")
+            guide = guide_text(f"{dish_name} 少油少盐 烹饪")
+
         user = (
             f"教我做「{dish_name}」。现有食材：{ingredients or stock}。"
             f"家里常备：{'、'.join(cookable) or '暂无记录'}。"
             f"今天还缺：{'、'.join(gaps) or '基本达标'}。\n\n膳食指南参考：\n{guide}"
         )
-        # 烹饪步骤没有天然兜底数据，失败时给一份通用流程
         fallback = {
             "dish": dish_name,
             "prep": ["食材洗净切好", "备好调味料"],
-            "steps": [{"text": "热锅少油，下食材翻炒", "minutes": 5, "tip": "少油少盐"},
-                      {"text": "调味出锅", "minutes": 2, "tip": "出锅前尝咸淡"}],
+            "steps": [
+                {"text": "热锅少油，下食材翻炒", "minutes": 5, "tip": "少油少盐"},
+                {"text": "调味出锅", "minutes": 2, "tip": "出锅前尝咸淡"},
+            ],
             "total_minutes": 15,
         }
         yield from _stream_json(_COOKING_RULES, user, fallback)
@@ -125,6 +186,8 @@ class KitchenService:
             return invoke_json(
                 _COOKING_RULES,
                 f"教我做「{dish_name}」。现有食材：{ingredients or '不限'}。",
+                feature="kitchen_cook",
+                schema=CookingStepsOut,
             )
         except Exception as exc:  # noqa: BLE001
             raise AppException(f"烹饪流程生成失败：{exc}", code=50000, status_code=500) from exc
@@ -136,13 +199,12 @@ class KitchenService:
         user_avoid: list[str] | None = None,
     ) -> dict[str, Any]:
         """拍配料表/营养成分表 → 5 节点安全工作流（含过敏原硬拦截）。"""
-        from app.workflows.label_flow import run_label_check
-
         try:
             return run_label_check(
                 image_bytes,
                 user_allergens=user_allergens or [],
                 user_avoid=user_avoid or [],
+                additive_repo=get_default_repo(),
             )
         except Exception as exc:  # noqa: BLE001
             raise AppException(f"配料解读失败：{exc}", code=50000, status_code=500) from exc

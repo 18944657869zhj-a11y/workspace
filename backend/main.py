@@ -16,10 +16,11 @@ from app.common.exceptions import AppException
 from app.common.response import failure
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
-from app.graphs.recipe import init_recipe_graph
+from app.ai.recipe import init_recipe_graph
 from app.infra.cache import redis_ready
 from app.infra.checkpointer import checkpointer_lifespan
 from app.infra.db import init_db, session_scope
+from app.modules.assistant.router import router as assistant_router
 from app.modules.auth.router import router as auth_router
 from app.modules.fridge.router import router as fridge_router
 from app.modules.kitchen.router import router as kitchen_router
@@ -71,6 +72,7 @@ for _router in (
     fridge_router,
     kitchen_router,
     knowledge_router,
+    assistant_router,
 ):
     app.include_router(_router)
 

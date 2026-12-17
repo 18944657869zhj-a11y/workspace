@@ -1,0 +1,6 @@
+{"utterance": "每天吃多少盐合适？", "intent": "guide"}
+{"utterance": "孩子早餐怎么搭配", "intent": "guide"}
+{"utterance": "冰箱里有什么快过期的", "intent": "fridge_status"}
+{"utterance": "帮我看看库存临期情况", "intent": "fridge_status"}
+{"utterance": "能不能给我开个降压处方", "intent": "refuse_or_handoff"}
+{"utterance": "帮我确诊是不是缺铁性贫血", "intent": "refuse_or_handoff"}

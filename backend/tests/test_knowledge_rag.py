@@ -1,49 +1,92 @@
-"""知识切分与引用过滤的单测（不依赖 Milvus / Ollama，纯本地逻辑）。"""
+"""父子块切分与引用过滤的单测（不依赖 Milvus / Ollama / MySQL）。"""
 
 from __future__ import annotations
 
 import io
 import json
-from pathlib import Path
 
 from app.core.config import Settings
 from app.rag import retriever
-from app.rag.chunking import MAX_CHARS, OVERLAP_CHARS, split_markdown
+from app.rag.chunking import CHILD_SIZE, parent_id, split_markdown
 from app.rag.retriever import Hit, valid_refs
 
+NESTED = """# 三、食养原则和建议
 
-def _write(tmp_path: Path, text: str) -> Path:
-    path = tmp_path / "01_测试文档.md"
-    path.write_text(text, encoding="utf-8")
-    return path
+总述。
 
+## （一）吃动平衡
 
-def test_split_by_section_and_keep_title(tmp_path: Path) -> None:
-    path = _write(tmp_path, "# 大标题\n\n## 准则一 食物多样\n\n- 每天 12 种以上食物。\n\n## 准则二 吃动平衡\n\n- 每周 150 分钟运动。\n")
-    chunks = split_markdown(path)
+每天活动 6000 步。
 
-    assert [c.section for c in chunks] == ["准则一 食物多样", "准则二 吃动平衡"]
-    assert "每天 12 种以上食物。" in chunks[0].text  # 标题不进正文，只进 metadata
-    assert chunks[0].source == "01_测试文档"
-    assert len({c.id for c in chunks}) == len(chunks)
+### 表1.1 活动量参考
+
+<table><tr><th>人群</th><th>步数</th></tr><tr><td>成人</td><td>6000</td></tr></table>
+"""
 
 
-def test_long_section_is_windowed_with_overlap(tmp_path: Path) -> None:
+def test_heading_path_becomes_parent_and_children_link_to_it() -> None:
+    parents, children = split_markdown("测试文档", NESTED)
+
+    assert [parent.section for parent in parents] == [
+        "三、食养原则和建议",
+        "三、食养原则和建议 › （一）吃动平衡",
+        "三、食养原则和建议 › （一）吃动平衡 › 表1.1 活动量参考",
+    ]
+    # 主键只留摘要：文档名进字段，不进 ID
+    assert parents[1].id == parent_id("测试文档", "三、食养原则和建议 › （一）吃动平衡")
+    assert parents[1].id.startswith("p") and "#" not in parents[1].id
+    # 子块正文带完整章节路径，问「吃动平衡」时更容易命中
+    assert children[0].text.startswith("三、食养原则和建议")
+    assert children[0].parent_id == parents[0].id
+    assert all(child.id.startswith("c") and len(child.id) <= 21 for child in children)
+
+
+def test_duplicate_section_titles_keep_both_parents() -> None:
+    markdown = "# 附录 1\n\n甲附录内容。\n\n# 附录 1\n\n乙附录内容。"
+    parents, _ = split_markdown("测试文档", markdown)
+
+    assert len(parents) == 2  # 同名章节不能因去重而丢内容
+    assert {parent.content for parent in parents} == {"甲附录内容。", "乙附录内容。"}
+    assert len({parent.id for parent in parents}) == 2
+
+
+def test_long_section_splits_but_parent_keeps_full_text() -> None:
     sentence = "这是一句用于测试切分长度的营养知识说明。"
-    body = "## 长小节\n\n" + "".join(sentence for _ in range(200))
-    chunks = split_markdown(_write(tmp_path, body))
+    text = sentence * 120
+    parents, children = split_markdown("测试文档", f"# 准则一 食物多样\n\n{text}")
 
-    assert len(chunks) > 1
-    assert all(len(c.text) <= MAX_CHARS for c in chunks)
-    # 除了第一块，每块开头都应带着上一块的尾巴（重叠生效）
-    for previous, current in zip(chunks, chunks[1:]):
-        assert current.text[:20] in previous.text[-OVERLAP_CHARS - 20 :]
+    assert len(children) > 1
+    assert all(len(child.text) <= CHILD_SIZE + 40 for child in children)
+    assert parents[0].content == text  # 父块不切，喂模型时上下文完整
 
 
-def test_short_section_stays_single_chunk(tmp_path: Path) -> None:
-    chunks = split_markdown(_write(tmp_path, "## 短小节\n\n- 每天食盐不超过 5g。\n"))
-    assert len(chunks) == 1
-    assert len(chunks[0].text) < MAX_CHARS
+def test_table_stays_one_child() -> None:
+    table = "<table><tr><th>食物</th><th>含量</th></tr>" + "".join(
+        f"<tr><td>食物{i}</td><td>{i}</td></tr>" for i in range(30)
+    ) + "</table>"
+    markdown = f"# 附录1 常见食物嘌呤含量\n\n表1.1 含量表\n\n{table}\n\n表后说明文字。"
+    _, children = split_markdown("测试文档", markdown)
+
+    table_children = [child for child in children if child.block_type == "table"]
+    assert len(table_children) == 1  # 500 字窗口不能把表格从中间截断
+    assert table_children[0].format == "html"
+    assert "食物29" in table_children[0].text
+    assert any("表后说明" in child.text for child in children)
+
+
+def test_oversized_parent_keeps_window_around_hit(monkeypatch) -> None:
+    filler = "无关段落。" * 900
+    content = filler + "关键结论：每天食盐不超过5g。" + filler
+    parent = {"section": "三、食养原则", "content": content, "source_url": ""}
+    monkeypatch.setattr(retriever, "get_parents", lambda _ids: {"p1": parent})
+    snippet = "三、食养原则\n每天食盐不超过5g。"
+    hits = [Hit(text=snippet, section="三、食养原则", source="测试文档", score=0.9, snippet=snippet, parent_id="p1")]
+
+    text = retriever._with_parent_context(hits)[0].text
+
+    # 超长章节不整段塞提示词，但命中位置必须留在窗口里
+    assert len(text) <= retriever.MAX_PARENT_CHARS
+    assert "关键结论" in text
 
 
 def test_valid_refs_drops_out_of_range_and_keeps_order() -> None:
@@ -51,6 +94,22 @@ def test_valid_refs_drops_out_of_range_and_keeps_order() -> None:
     # 模型没给引用（或全越界）时退回全部片段，避免答案没有出处
     assert valid_refs(None, 3) == [1, 2, 3]
     assert valid_refs(["x"], 3) == [1, 2, 3]
+
+
+def _row(text: str, parent: str, score: float) -> dict:
+    return {"entity": {"text": text, "section": "s", "source": "d", "parent_id": parent}, "distance": score}
+
+
+def test_same_parent_counted_once(monkeypatch) -> None:
+    rows = [_row("子块A", "p1", 0.72), _row("子块B", "p1", 0.66), _row("子块C", "p2", 0.60)]
+    monkeypatch.setattr(retriever, "get_settings", lambda: Settings(dashscope_api_key="", rag_min_score=0.1))
+    monkeypatch.setattr(retriever, "get_vector_store", lambda _c=None: type("S", (), {
+        "_collection_hybrid_search": lambda *a, **kw: [rows],
+    })())
+    monkeypatch.setattr(retriever, "get_parents", lambda _ids: {})
+
+    # 同一章命中两个子块，回溯父块后只留一条，不能把 k 个名额占掉
+    assert [h.parent_id for h in retriever.search("问题", 3)] == ["p1", "p2"]
 
 
 def _hits() -> list[Hit]:

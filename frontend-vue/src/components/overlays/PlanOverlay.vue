@@ -4,7 +4,6 @@ import { store, closeOverlay, MEAL_LABEL } from '../../store'
 import { generateMealPlan, loadLatestPlan, replacePlanItem } from '../../api'
 import { toast } from '../../ui'
 
-const planType = ref('day')
 const loading = ref(false)
 const replacingId = ref(null)
 
@@ -19,9 +18,9 @@ watch(
 
 const onGenerate = async () => {
   loading.value = true
-  const res = await generateMealPlan(planType.value, true)
+  const res = await generateMealPlan('week', true)
   loading.value = false
-  if (res?.code === 0) toast('膳食方案已生成')
+  if (res?.code === 0) toast('一周方案已生成')
   else toast(res?.message || '生成失败')
 }
 
@@ -47,13 +46,12 @@ const onReplace = async (item) => {
       </div>
       <div class="f-body">
       <section class="card">
-        <div class="card-title">🥗 按档案与冰箱库存定制</div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn half" :class="planType === 'day' ? 'btn-primary' : 'btn-dark'" @click="planType = 'day'">一日方案</button>
-          <button class="btn half" :class="planType === 'week' ? 'btn-primary' : 'btn-dark'" @click="planType = 'week'">一周方案</button>
-        </div>
+        <div class="card-title">🥗 一周膳食方案（按档案与冰箱库存编排）</div>
+        <p class="muted">
+          今天吃哪几道菜，在「吃什么呢」里生成并一键采用；这里只负责把整周排开做参考。
+        </p>
         <button class="btn btn-primary" style="margin-top:10px" :disabled="loading" @click="onGenerate">
-          {{ loading ? 'AI 营养师编排中...' : '生成专属膳食方案' }}
+          {{ loading ? 'AI 营养师编排中...' : '生成一周方案' }}
         </button>
       </section>
 

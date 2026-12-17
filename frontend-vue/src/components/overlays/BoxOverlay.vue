@@ -1,7 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import { store, closeOverlay } from '../../store'
-import { boxResultHtml } from '../../api'
+import { boxResultHtml } from '../../result-html'
 
 const mood = ref('开心爽朗ing')
 const resultHtml = ref('')

@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { store, closeOverlay, MEAL_LABEL } from '../../store'
-import { analyzeManual, recognize, saveMeal, guessMealType, localDate, rzFoodsHtml, rzSummaryHtml } from '../../api'
+import { analyzeManual, recognize, saveMeal, guessMealType, localDate } from '../../api'
+import { rzFoodsHtml, rzSummaryHtml } from '../../result-html'
 import { toast } from '../../ui'
 
 const rzStep = ref('photo')

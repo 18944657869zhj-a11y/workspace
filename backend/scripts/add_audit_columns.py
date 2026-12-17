@@ -58,7 +58,7 @@ DDL: dict[str, str] = {
             MODIFY COLUMN quantity VARCHAR(30) NOT NULL COMMENT '数量描述，如「1 份」「500g」',
             MODIFY COLUMN location VARCHAR(10) NOT NULL COMMENT '存放位置：冷藏/冷冻/常温',
             MODIFY COLUMN category VARCHAR(10) NOT NULL COMMENT '食材分类：谷薯/蔬果/肉蛋/豆奶/其他',
-            MODIFY COLUMN expiry_date DATE NOT NULL COMMENT '保质期截止日期',
+            MODIFY COLUMN expiry_date DATE NULL COMMENT '保质期截止日期，NULL 表示未设置',
             MODIFY COLUMN added_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
             ADD COLUMN created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
             ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP

@@ -10,10 +10,10 @@ from fastapi.responses import StreamingResponse
 from app.common.response import success
 from app.common.sse import sse, sse_async
 from app.common.upload import enforce_llm_rate_limit, read_validated_image
-from app.graphs.recipe import stream_recipes
 from app.infra.db import session_scope
 from app.infra.tables import User as UserRow
 from app.modules.auth.security import get_current_user
+from app.modules.kitchen.schemas import RecipeReplaceIn
 from app.modules.kitchen.service import KitchenService
 from app.modules.profile.service import ProfileService
 
@@ -28,7 +28,7 @@ def what_to_eat(
 ) -> dict[str, Any]:
     enforce_llm_rate_limit(user.id, "recipes")
     with session_scope() as session:
-        data = KitchenService(session).suggest_recipes(meal_type, people_count)
+        data = KitchenService(session).suggest_recipes(meal_type, people_count, user_id=user.id)
     return success(data)
 
 
@@ -40,12 +40,36 @@ async def what_to_eat_stream(
     skill: str = Form(""),
     followup: str = Form(""),
     thread_id: str = Form(""),
+    mode: str = Form("eat"),
+    dishes: int = Form(3),
     user: UserRow = Depends(get_current_user),
 ) -> StreamingResponse:
     enforce_llm_rate_limit(user.id, "recipes_stream")
     return sse_async(
-        stream_recipes(meal_type, people_count, ingredients, skill, followup, thread_id)
+        KitchenService.stream_recipes(
+            user.id,
+            meal_type,
+            people_count,
+            ingredients,
+            skill,
+            followup,
+            thread_id,
+            mode,
+            dishes,
+        )
     )
+
+
+@router.post("/api/what-to-eat/recipes/replace", summary="换一道菜")
+def replace_recipe(
+    payload: RecipeReplaceIn,
+    user: UserRow = Depends(get_current_user),
+) -> dict[str, Any]:
+    enforce_llm_rate_limit(user.id, "recipes")
+    data = KitchenService().replace_dish(
+        payload.dish_name, payload.meal_type, payload.ingredients, payload.avoid, payload.reason
+    )
+    return success(data)
 
 
 @router.post("/api/cooking/steps/stream")
@@ -55,7 +79,7 @@ def cooking_steps_stream(
     user: UserRow = Depends(get_current_user),
 ) -> StreamingResponse:
     enforce_llm_rate_limit(user.id, "cooking")
-    return sse(KitchenService().stream_cooking_steps(dish_name, ingredients))
+    return sse(KitchenService().stream_cooking_steps(dish_name, ingredients, user_id=user.id))
 
 
 @router.post("/api/what-to-eat/order-check")

@@ -1,9 +1,10 @@
 <script setup>
-import { ref } from 'vue'
-import { store, closeOverlay } from '../../store'
+import { ref, watch } from 'vue'
+import { store, closeOverlay, setStep } from '../../store'
 import { streamPost } from '../../api'
 import { toast } from '../../ui'
 import { useStepLoader } from '../../composables/useStepLoader'
+import RecipeResult from '../RecipeResult.vue'
 
 const people = ref('2人')
 const meal = ref('午餐')
@@ -11,7 +12,6 @@ const skill = ref('新手')
 const skillModal = ref(false)
 const loading = ref(false)
 const draft = ref('')
-const followup = ref('')
 // 一段对话一个 thread_id：同一 thread 下的追问，后端会把上一版菜单一起带上
 const threadId = ref('')
 
@@ -19,6 +19,13 @@ const threadId = ref('')
 const searchText = ref('')
 const selected = ref([])
 const collapsed = ref([])
+
+// 从冰箱备菜单进入时只预填普通食材；剩菜和过期物品已在冰箱侧分流
+watch(() => store.overlays.cook, (open) => {
+  if (!open || !store.cookPrefill?.length) return
+  selected.value = [...new Set(store.cookPrefill)]
+  store.cookPrefill = []
+})
 
 const ING_CATEGORIES = [
   { title: '🥣 谷薯类', items: ['大米', '面粉', '面条', '玉米', '小米', '糯米', '米粉', '米线', '粿条'] },
@@ -57,12 +64,6 @@ const skillKeys = ['摊手', '新手', '能手', '大师']
 const skillQuote = () => SKILLS[skill.value].quote
 const skillDishes = () => SKILLS[skill.value].dishes
 
-const newThread = () => {
-  threadId.value = crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(16).slice(2)}`
-}
-
 // 出菜单与追问共用，区别只在 followup 是否为空
 const runStream = async (followupText = '') => {
   const body = new FormData()
@@ -70,6 +71,8 @@ const runStream = async (followupText = '') => {
   body.append('people_count', parseInt(people.value))
   body.append('ingredients', selected.value.join('、'))
   body.append('skill', skill.value)
+  body.append('mode', 'cook')
+  body.append('dishes', 2)
   body.append('thread_id', threadId.value)
   if (followupText) body.append('followup', followupText)
   let streaming = false
@@ -77,9 +80,11 @@ const runStream = async (followupText = '') => {
     if (ev.type === 'stage') stage(ev.name)
     else if (ev.type === 'delta') {
       draft.value += ev.text
+      // 第一个字到达就切到结果页，与「吃什么呢」走同一个结果界面
       if (!streaming) {
         streaming = true
         loading.value = false
+        setStep('cook', 'result')
       }
     } else if (ev.type === 'error') toast(ev.message || '生成失败，请重试')
   })
@@ -93,7 +98,7 @@ const start = async () => {
     toast('请先在上方选择至少一种食材')
     return
   }
-  newThread()
+  threadId.value = crypto.randomUUID?.() || String(Date.now())
   reset()
   loading.value = true
   draft.value = ''
@@ -101,14 +106,12 @@ const start = async () => {
   if (!ok) toast('菜单生成失败，请稍后重试')
 }
 
-// 追问：同一 thread 下继续，后端会带着上一版菜单改
-const askMore = async () => {
-  const question = followup.value.trim()
+// 追问：同一 thread 下继续，后端会带着上一版菜单改，卡片整版重画
+const askMore = async (question) => {
   if (!question) return
-  followup.value = ''
   reset()
   loading.value = true
-  draft.value += `\n\n—— ${question} ——\n`
+  draft.value = ''
   const ok = await runStream(question)
   if (!ok) toast('追问失败，请稍后重试')
 }
@@ -148,17 +151,20 @@ const askMore = async () => {
           <div class="f-footbtns"><button class="btn btn-dark half" @click="closeOverlay('cook')">上一步</button><button class="btn btn-primary half" @click="start">出菜单！</button></div>
           <div class="ticket-bar">饭票：使用1/可用 <b>3</b></div>
           <div class="f-loading" v-show="loading" v-html="loaderHtml"></div>
-          <pre class="eat-stream" v-show="!loading">{{ draft }}</pre>
-          <div class="f-search wrap" v-show="!loading && draft">
-            <input
-              v-model="followup"
-              placeholder="不满意？再说一句：少放辣、换个更快的做法…"
-              @keyup.enter="askMore"
-            >
-            <span @click="askMore">➤</span>
-          </div>
         </div>
       </div>
+
+      <!-- 结果：与「吃什么呢」同一套卡片界面 -->
+      <RecipeResult
+        v-show="store.steps.cook === 'result'"
+        title="大厨菜单"
+        :text="draft"
+        :loading="loading"
+        :meal-type="meal"
+        mode="cook"
+        @back="setStep('cook', 'main')"
+        @ask="askMore"
+      />
 
       <!-- 厨艺等级弹窗 -->
       <div class="modal" v-show="skillModal">

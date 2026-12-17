@@ -10,6 +10,13 @@ class AskIn(BaseModel):
     top_k: int = Field(default=4, ge=1, le=8, description="检索几条资料片段")
 
 
+class KnowledgeAnswerOut(BaseModel):
+    """绑到 LLM 的结构化输出（非 HTTP 响应体）。"""
+
+    answer: str = Field(description="回答正文，引用处标注 [1][2]")
+    used: list[int] = Field(default_factory=list, description="实际用到的资料序号")
+
+
 class SourceOut(BaseModel):
     ref: int = Field(description="引用编号，对应答案里的 [1][2]")
     source: str = Field(description="来源文档")

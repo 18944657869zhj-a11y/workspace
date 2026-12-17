@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from app.modules.ingredient.repository import IngredientRepository
-from app.modules.recognize.vision import RecognizedFood
-from app.workflows.recognize_flow import recognize_image
+from app.ai.recognize.vision import RecognizedFood
+from app.ai.recognize import recognize_image
 
 
 class FakeVisionClient:

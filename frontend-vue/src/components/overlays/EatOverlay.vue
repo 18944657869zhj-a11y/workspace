@@ -1,16 +1,22 @@
 <script setup>
 import { ref } from 'vue'
 import { store, setStep, closeOverlay, openOverlay } from '../../store'
-import { API_BASE, safeJson, streamPost, orderResultHtml } from '../../api'
+import { API_BASE, safeJson, streamPost } from '../../api'
+import { orderResultHtml } from '../../result-html'
 import { toast } from '../../ui'
 import { useStepLoader } from '../../composables/useStepLoader'
+import RecipeResult from '../RecipeResult.vue'
 
 const eatStyle = ref('膳食均衡')
 const meal = ref('午餐')
 const people = ref('1人')
+const dishCount = ref('3')
 
-const { html: loaderHtml, stage, finish } = useStepLoader()
+const { html: loaderHtml, stage, finish, reset } = useStepLoader()
 const draft = ref('')
+const loading = ref(false)
+// 同一段对话共用一个 thread_id：追问时后端会带着上一版菜单改
+const threadId = ref('')
 const orderLoading = ref(false)
 const orderResult = ref('')
 const menuFile2 = ref(null)
@@ -20,12 +26,14 @@ const styles = [
   { style: '我想放纵……', emoji: '🍔🍟' },
 ]
 
-const recommend = async () => {
-  setStep('eat', 'loading')
-  draft.value = ''
+const runStream = async (followupText) => {
   const body = new FormData()
   body.append('meal_type', meal.value)
   body.append('people_count', parseInt(people.value))
+  body.append('mode', 'eat')
+  body.append('dishes', Number(dishCount.value))
+  body.append('followup', followupText)
+  body.append('thread_id', threadId.value)
   let streaming = false
   const streamed = await streamPost('/what-to-eat/recipes/stream', body, (ev) => {
     if (ev.type === 'stage') stage(ev.name)
@@ -34,15 +42,36 @@ const recommend = async () => {
       // 第一个字到达就切到结果页，后面边生成边往下长，不再整段跳出来
       if (!streaming) {
         streaming = true
+        loading.value = false
         setStep('eat', 'result')
       }
     } else if (ev.type === 'error') toast(ev.message || '生成失败，请重试')
   })
   finish()
-  if (!streamed || !streaming) {
+  loading.value = false
+  return streamed && streaming
+}
+
+const recommend = async () => {
+  threadId.value = crypto.randomUUID?.() || String(Date.now())
+  reset()
+  draft.value = ''
+  loading.value = true
+  setStep('eat', 'loading')
+  const ok = await runStream(`帮我推荐${meal.value}菜单，${people.value}用餐，风格：${eatStyle.value}。`)
+  if (!ok) {
     setStep('eat', 'style')
     toast('推荐服务暂不可用，请稍后重试')
   }
+}
+
+// 追问：同一 thread 下继续，段落整版重出，卡片跟着重画
+const askMore = async (q) => {
+  reset()
+  draft.value = ''
+  loading.value = true
+  const ok = await runStream(q)
+  if (!ok) toast('追问失败，请稍后重试')
 }
 
 const pickOrderFile = () => menuFile2.value?.click()
@@ -58,8 +87,6 @@ const onOrderFileChange = async (e) => {
   orderResult.value =
     d?.code === 0 ? orderResultHtml(d) : `<div class="f-empty">${d?.message || '识别失败，请重试'}</div>`
 }
-
-const share = () => toast('分享需在微信环境内使用（学习复刻暂不接入）')
 
 const jumpBox = () => {
   closeOverlay('eat')
@@ -80,9 +107,10 @@ const jumpBox = () => {
         <div class="f-body">
           <div class="meal-info-card">
             <div class="mi-title">用餐信息</div>
-            <div class="mi-pickers">
+            <div class="mi-pickers three">
               <div class="mi-picker"><span>🍚</span><select v-model="meal"><option>早餐</option><option>午餐</option><option>晚餐</option><option>加餐</option></select><i>▾</i></div>
               <div class="mi-picker"><span>🥢</span><select v-model="people"><option>1人</option><option>2人</option><option>3人</option><option>4人</option></select><i>▾</i></div>
+              <div class="mi-picker"><span>🍽</span><select v-model="dishCount"><option>3</option><option>4</option><option>5</option></select><i>▾</i></div>
             </div>
           </div>
           <button class="btn btn-primary" @click="setStep('eat', 'style')">下一步</button>
@@ -113,11 +141,16 @@ const jumpBox = () => {
         </div>
       </div>
 
-      <!-- 结果 -->
-      <div class="fstep" v-show="store.steps.eat === 'result'">
-        <div class="f-hero"><div class="f-back" @click="setStep('eat', 'style')">←</div><button class="share-btn" @click="share">⇪ 分享</button><div class="f-desc big">根据你的需要，结合膳食平衡和美味，推荐给你以下方案。</div><div class="hero-art">🥝👨‍🍳</div></div>
-        <div class="f-body"><pre class="eat-stream">{{ draft }}</pre></div>
-      </div>
+      <!-- 结果：与烹饪助手同一套卡片界面 -->
+      <RecipeResult
+        v-show="store.steps.eat === 'result'"
+        title="推荐结果"
+        :text="draft"
+        :loading="loading"
+        :meal-type="meal"
+        @back="setStep('eat', 'style')"
+        @ask="askMore"
+      />
 
       <!-- 点菜入口 -->
       <div class="fstep" v-show="store.steps.eat === 'order'">

@@ -2,7 +2,7 @@
 import { onMounted } from 'vue'
 import { store, closeAllOverlays, openOverlay } from './store'
 import { ui } from './ui'
-import { loadHome, loadProfile } from './api'
+import { loadHome, loadProfile, loadFridge } from './api'
 import TabBar from './components/TabBar.vue'
 import HomePage from './components/pages/HomePage.vue'
 import RecordPage from './components/pages/RecordPage.vue'
@@ -17,11 +17,12 @@ import EatOverlay from './components/overlays/EatOverlay.vue'
 import LabelOverlay from './components/overlays/LabelOverlay.vue'
 import BoxOverlay from './components/overlays/BoxOverlay.vue'
 import CookOverlay from './components/overlays/CookOverlay.vue'
-import KnowledgeOverlay from './components/overlays/KnowledgeOverlay.vue'
+import AssistantOverlay from './components/overlays/AssistantOverlay.vue'
 
 onMounted(async () => {
   if (store.token) {
-    await Promise.all([loadProfile(), loadHome()])
+    // 冰箱食材名单也要拿：方案结果据此把「你冰箱里有的」食材标蓝
+    await Promise.all([loadProfile(), loadHome(), loadFridge()])
   } else {
     openOverlay('auth')
   }
@@ -49,7 +50,7 @@ onMounted(async () => {
   <LabelOverlay />
   <BoxOverlay />
   <CookOverlay />
-  <KnowledgeOverlay />
+  <AssistantOverlay />
 
   <TabBar />
 

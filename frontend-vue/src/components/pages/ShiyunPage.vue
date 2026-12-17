@@ -28,7 +28,7 @@ const days = weekDays()
     <section class="card">
       <div class="card-title">问问膳食指南</div>
       <div class="kn-entry">基于《中国居民膳食指南（2022）》检索作答，回答下方直接给原文出处。</div>
-      <button class="btn btn-primary" style="margin-top:12px" @click="openOverlay('knowledge')">去提问</button>
+      <button class="btn btn-primary" style="margin-top:12px" @click="openOverlay('assistant', 'guide')">去提问</button>
     </section>
   </div>
 </template>

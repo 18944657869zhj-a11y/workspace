@@ -23,3 +23,5 @@ apk/wxapkg/
 
 # 知识库原文 PDF（几十 MB 的官方出版物，本地留存不入库）
 backend/data/raw/pdf/
+# MinerU 解析出的 Markdown 是入库中间产物，重建一次就有，不必进库
+backend/data/processed/kb/

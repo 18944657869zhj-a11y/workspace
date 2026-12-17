@@ -11,7 +11,7 @@ const icons = [
   { emoji: '📋', label: '健康档案', action: () => openOverlay('profileEdit') },
   { emoji: '🗓️', label: '膳食方案', action: () => openOverlay('plan') },
   { emoji: '🧊', label: '冰箱管家', action: () => openOverlay('fridge', 'main') },
-  { emoji: '📚', label: '膳食指南', action: () => openOverlay('knowledge') },
+  { emoji: '📚', label: '膳食指南', action: () => openOverlay('assistant', 'guide') },
 ]
 
 const rows = ['📋 定制信息（健康档案）', '📄 用户服务协议', '🙈 隐私政策与免责声明', 'ℹ️ 关于我们']
@@ -45,7 +45,7 @@ const onAuthBtn = () => {
     <div class="profile-stats">
       <div><b>{{ store.meals.length }}</b><span>今日记餐</span></div>
       <div><b>{{ store.summary?.ingredient_variety?.current || 0 }}</b><span>今日食材</span></div>
-      <div><b>{{ store.profile?.daily_targets?.calories || 2000 }}</b><span>目标kcal</span></div>
+      <div><b>{{ store.summary?.target?.calories || 2000 }}</b><span>目标kcal</span></div>
     </div>
   </div>
   <div class="body">

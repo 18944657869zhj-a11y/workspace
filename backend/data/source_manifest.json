@@ -1,0 +1,131 @@
+{
+  "checked_at": "2026-12-15",
+  "note": "current=当前默认检索；upcoming=已发布未实施，只存档；pending_download=已确认官方地址但本地尚无有效原件。未查到替代通知不等于证明不存在，上线前应复查。",
+  "documents": [
+    {
+      "id": "2023_成人高血压食养指南",
+      "status": "current",
+      "local_file": "data/raw/pdf/2023_成人高血压食养指南.pdf",
+      "notice_url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282/files/1732844468193_68545.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2023-01-12"
+    },
+    {
+      "id": "2023_成人糖尿病食养指南",
+      "status": "current",
+      "local_file": "data/raw/pdf/2023_成人糖尿病食养指南.pdf",
+      "notice_url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282/files/1732844468278_20318.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2023-01-12"
+    },
+    {
+      "id": "2023_成人高脂血症食养指南",
+      "status": "current",
+      "local_file": "data/raw/pdf/2023_成人高脂血症食养指南.pdf",
+      "notice_url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282/files/1732844468018_41219.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2023-01-12"
+    },
+    {
+      "id": "2024_成人高尿酸血症与痛风食养指南",
+      "status": "current",
+      "notice_url": "https://www.nhc.gov.cn/wjw/c100378/202402/afd5dda4bd6745fda10aad8d43a16369.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/wjw/c100378/202402/afd5dda4bd6745fda10aad8d43a16369/files/1732845129551_37712.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2024-02-07",
+      "note": "本地未留存，不参与当前入库；需要时 python scripts/download_kb.py --all 重新拉取"
+    },
+    {
+      "id": "2024_成人肥胖食养指南",
+      "status": "current",
+      "local_file": "data/raw/pdf/2024_成人肥胖食养指南.pdf",
+      "notice_url": "https://www.nhc.gov.cn/wjw/c100378/202402/afd5dda4bd6745fda10aad8d43a16369.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/wjw/c100378/202402/afd5dda4bd6745fda10aad8d43a16369/files/1732845128308_77058.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2024-02-07"
+    },
+    {
+      "id": "2024_成人慢性肾脏病食养指南",
+      "status": "current",
+      "notice_url": "https://www.nhc.gov.cn/wjw/c100378/202402/afd5dda4bd6745fda10aad8d43a16369.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/wjw/c100378/202402/afd5dda4bd6745fda10aad8d43a16369/files/1732845128797_75692.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2024-02-07",
+      "note": "本地未留存，不参与当前入库；需要时 python scripts/download_kb.py --all 重新拉取"
+    },
+    {
+      "id": "2026_成人脑卒中食养指南",
+      "status": "current",
+      "notice_url": "https://www.nhc.gov.cn/sps/c100087/202604/a69d2fce21e040dc96cbc40b923a06d3.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/sps/c100087/202604/a69d2fce21e040dc96cbc40b923a06d3/files/%E9%99%84%E4%BB%B61.%E6%88%90%E4%BA%BA%E8%84%91%E5%8D%92%E4%B8%AD%E9%A3%9F%E5%85%BB%E6%8C%87%E5%8D%97%EF%BC%882026%E5%B9%B4%E7%89%88%EF%BC%89-20260422152158566.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2026-04-03",
+      "note": "本地未留存，不参与当前入库；需要时 python scripts/download_kb.py --all 重新拉取"
+    },
+    {
+      "id": "2026_成人骨质疏松症食养指南",
+      "status": "current",
+      "notice_url": "https://www.nhc.gov.cn/sps/c100087/202604/a69d2fce21e040dc96cbc40b923a06d3.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/sps/c100087/202604/a69d2fce21e040dc96cbc40b923a06d3/files/%E9%99%84%E4%BB%B63.%E6%88%90%E4%BA%BA%E9%AA%A8%E8%B4%A8%E7%96%8F%E6%9D%BE%E7%97%87%E9%A3%9F%E5%85%BB%E6%8C%87%E5%8D%97%EF%BC%882026%E5%B9%B4%E7%89%88%EF%BC%89.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2026-04-03",
+      "note": "本地未留存，不参与当前入库；需要时 python scripts/download_kb.py --all 重新拉取"
+    },
+    {
+      "id": "2026_成人肌少症食养指南",
+      "status": "current",
+      "notice_url": "https://www.nhc.gov.cn/sps/c100087/202604/a69d2fce21e040dc96cbc40b923a06d3.shtml",
+      "attachment_url": "https://www.nhc.gov.cn/sps/c100087/202604/a69d2fce21e040dc96cbc40b923a06d3/files/%E9%99%84%E4%BB%B65.%E6%88%90%E4%BA%BA%E8%82%8C%E5%B0%91%E7%97%87%E9%A3%9F%E5%85%BB%E6%8C%87%E5%8D%97%EF%BC%882026%E5%B9%B4%E7%89%88%EF%BC%89.pdf",
+      "issuer": "国家卫生健康委办公厅",
+      "published_at": "2026-04-03",
+      "note": "本地未留存，不参与当前入库；需要时 python scripts/download_kb.py --all 重新拉取"
+    },
+    {
+      "id": "2025_健康饮食合理膳食核心信息",
+      "status": "pending_download",
+      "notice_url": "https://www.nhc.gov.cn/sps/c100088/202505/6b7a718abd4848e8a3e98fc561a8858b.shtml",
+      "issuer": "国民营养健康指导委员会办公室",
+      "published_at": "2025-05-16"
+    },
+    {
+      "id": "GB 2760-2024 食品安全国家标准　食品添加剂使用标准",
+      "status": "current",
+      "local_file": "data/raw/pdf/GB 2760-2024 食品安全国家标准　食品添加剂使用标准.pdf",
+      "effective_at": "2025-02-08",
+      "official_url": "https://sppt.cfsa.net.cn:8086/db?type=2&guid=6CA1489A-9570-4906-8CE8-CC86FBFB1941&task=goto"
+    },
+    {
+      "id": "GB7718-2011 预包装食品标签通则",
+      "status": "current_until_2027-03-16",
+      "local_file": "data/raw/pdf/GB7718-2011 预包装食品标签通则.pdf",
+      "successor": "GB 7718-2025"
+    },
+    {
+      "id": "GB 7718-2025 预包装食品标签通则",
+      "status": "upcoming",
+      "effective_at": "2027-03-16",
+      "official_url": "https://sppt.cfsa.net.cn:8086/db?guid=63F005D7-BA6F-428C-8098-826735B6C13E&task=goto&type=2"
+    },
+    {
+      "id": "GB 28050-2011 食品安全国家标准 预包装食品营养标签通则",
+      "status": "current_until_2027-03-16",
+      "local_file": "data/raw/pdf/GB 28050-2011 食品安全国家标准 预包装食品营养标签通则.pdf",
+      "successor": "GB 28050-2025"
+    },
+    {
+      "id": "GB 28050-2025 预包装食品营养标签通则",
+      "status": "upcoming",
+      "effective_at": "2027-03-16",
+      "official_url": "https://www.nhc.gov.cn/sps/c100087/202509/470fa4ff5de14dd38619223cce9da4e7.shtml"
+    },
+    {
+      "id": "中国居民膳食指南（2022）",
+      "status": "current_no_authorized_fulltext",
+      "official_url": "https://dg.cnsoc.org/article/04/adIMPBrpQZyvV-FoA7gJGw.html",
+      "note": "官方称新版预计 2027 年发布；当前手写 01~06 不是原文，取得授权全文前不得标作官方原文。"
+    }
+  ]
+}

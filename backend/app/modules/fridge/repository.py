@@ -28,7 +28,12 @@ class FridgeRepository:
         quantity: str,
         location: str,
         category: str,
-        expiry_date: date,
+        expiry_date: date | None,
+        item_type: str = "ingredient",
+        alias: str | None = None,
+        note: str | None = None,
+        production_date: date | None = None,
+        shelf_life_days: int | None = None,
         user_id: int | None = None,
     ) -> int:
         row = FridgeRow(
@@ -38,14 +43,33 @@ class FridgeRepository:
             location=location,
             category=category,
             expiry_date=expiry_date,
+            item_type=item_type,
+            alias=alias,
+            note=note,
+            production_date=production_date,
+            shelf_life_days=shelf_life_days,
         )
         self.session.add(row)
         self.session.flush()
         return row.id
 
+    def update(self, item_id: int, values: dict[str, Any], user_id: int | None = None) -> int:
+        """更新一件库存，始终限制在当前用户范围内。"""
+        stmt = update(FridgeRow).where(FridgeRow.id == item_id, FridgeRow.is_deleted.is_(False))
+        if user_id is not None:
+            stmt = stmt.where(FridgeRow.user_id == user_id)
+        result = self.session.execute(stmt.values(**values))
+        return result.rowcount
+
     def soft_delete(self, item_id: int, user_id: int | None = None) -> int:
         """逻辑删除，返回受影响行数。"""
-        stmt = update(FridgeRow).where(FridgeRow.id == item_id, FridgeRow.is_deleted.is_(False))
+        return self.soft_delete_many([item_id], user_id=user_id)
+
+    def soft_delete_many(self, item_ids: list[int], user_id: int | None = None) -> int:
+        """批量逻辑删除，返回受影响行数。"""
+        stmt = update(FridgeRow).where(
+            FridgeRow.id.in_(item_ids), FridgeRow.is_deleted.is_(False)
+        )
         if user_id is not None:
             stmt = stmt.where(FridgeRow.user_id == user_id)
         result = self.session.execute(stmt.values(is_deleted=True, deleted_at=func.now()))
@@ -60,6 +84,13 @@ def to_dict(row: FridgeRow) -> dict[str, Any]:
         "quantity": row.quantity,
         "location": row.location,
         "category": row.category,
-        "expiry_date": row.expiry_date.isoformat(),
+        "expiry_date": row.expiry_date.isoformat() if row.expiry_date else None,
+        "item_type": getattr(row, "item_type", "ingredient"),
+        "alias": getattr(row, "alias", None),
+        "note": getattr(row, "note", None),
+        "production_date": (
+            row.production_date.isoformat() if getattr(row, "production_date", None) else None
+        ),
+        "shelf_life_days": getattr(row, "shelf_life_days", None),
         "added_at": row.added_at.date().isoformat() if row.added_at else None,
     }

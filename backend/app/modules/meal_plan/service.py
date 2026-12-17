@@ -7,7 +7,6 @@ import json
 from datetime import date
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,16 +14,10 @@ from app.common.exceptions import AppException
 from app.domain.nutrition import GUIDE
 from app.infra.tables import MealPlan as MealPlanRow
 from app.infra.tables import MealPlanItem as MealPlanItemRow
-from app.llm.chat import get_chat_model
-from app.llm.json import invoke_json, parse_json
+from app.llm.json import ainvoke_json, invoke_json
 from app.modules.fridge.service import FridgeService
+from app.modules.meal_plan.schemas import PlanDayOut, PlanReplaceOut
 from app.modules.profile.service import ProfileService
-
-_MEAL_SPLIT = {
-    "breakfast": 0.30,
-    "lunch": 0.40,
-    "dinner": 0.30,
-}
 
 
 def _fallback_day(day_index: int, target: dict[str, Any], avoid_set: set[str]) -> list[dict[str, Any]]:
@@ -69,9 +62,7 @@ async def _generate_single_day(
     system = (
         "你是专业临床营养师。" + GUIDE
         + "为指定天生成早/中/晚三餐食谱，严格遵守过敏原与忌口硬约束，绝对不能出现禁忌食材。"
-        + "只输出 JSON："
-        + '{"meals": [{"meal_type": "breakfast|lunch|dinner", "dish_name": "...", '
-        + '"ingredients": ["食材1", "食材2"], "calories": 0, "protein_g": 0, "fat_g": 0, "carbs_g": 0, "tip": "一句话提示"}]}'
+        + "输出结构化 JSON（meals 含 breakfast/lunch/dinner）。"
     )
     user_msg = (
         f"第 {day_index} 天食谱。健康目标：{goal}。"
@@ -82,8 +73,9 @@ async def _generate_single_day(
         "请确保三餐食材多样，不与常见菜重复。"
     )
     try:
-        msg = await get_chat_model().ainvoke([SystemMessage(system), HumanMessage(user_msg)])
-        parsed = parse_json(msg.text)
+        parsed = await ainvoke_json(
+            system, user_msg, feature="meal_plan_day", schema=PlanDayOut
+        )
         raw_meals = parsed.get("meals") or []
         valid_meals: list[dict[str, Any]] = []
         for m in raw_meals:
@@ -211,10 +203,11 @@ class MealPlanService:
         hard_constraints = [*prof["allergens"], *prof["avoid_foods"]]
         try:
             rep = invoke_json(
-                "你是营养师，按热量预算和忌口替换一道新菜。只输出 JSON："
-                '{"dish_name": "...", "ingredients": ["..."], "calories": 0, "protein_g": 0, "fat_g": 0, "carbs_g": 0, "tip": "..."}',
+                "你是营养师，按热量预算和忌口替换一道新菜。",
                 f"原菜品：{item.dish_name}（{item.meal_type}，目标热量约 {item.calories:.0f} kcal）。"
                 f"替换原因：{reason}。严禁包含：{hard_constraints or '无'}。",
+                feature="meal_plan_replace",
+                schema=PlanReplaceOut,
             )
             item.dish_name = str(rep.get("dish_name") or f"轻食替代餐（{item.meal_type}）")
             item.ingredients_json = json.dumps(rep.get("ingredients") or ["时令蔬菜", "优质蛋白"], ensure_ascii=False)

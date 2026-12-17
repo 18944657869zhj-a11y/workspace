@@ -1,6 +1,6 @@
 <script setup>
-import { reactive, ref, watch } from 'vue'
-import { store, closeOverlay } from '../../store'
+import { computed, reactive, ref, watch } from 'vue'
+import { store, closeOverlay, NUTRIENT_ROWS } from '../../store'
 import { loadProfile, saveProfile } from '../../api'
 import { toast } from '../../ui'
 
@@ -17,6 +17,11 @@ const form = reactive({
   prefText: '',
 })
 const saving = ref(false)
+
+// 与三餐页达成率、四季周记同口径：都取后端 /nutrition/summary 的 target
+const targetRows = computed(() =>
+  NUTRIENT_ROWS.map(({ key, label, unit }) => ({ label, val: `${store.summary?.target?.[key] ?? 0} ${unit}` }))
+)
 
 const syncFromStore = () => {
   const p = store.profile
@@ -80,9 +85,15 @@ const onSave = async () => {
       <section class="card" v-if="store.profile?.daily_targets">
         <div class="card-title">📊 当前每日营养目标</div>
         <p class="muted">
-          BMR {{ store.profile.daily_targets.bmr }} kcal · TDEE {{ store.profile.daily_targets.tdee }} kcal<br>
-          每日目标：<b>{{ store.profile.daily_targets.calories }} kcal</b>（蛋白 {{ store.profile.daily_targets.protein_g }}g / 脂肪 {{ store.profile.daily_targets.fat_g }}g / 碳水 {{ store.profile.daily_targets.carbs_g }}g）
+          BMR {{ store.profile.daily_targets.bmr }} kcal · TDEE {{ store.profile.daily_targets.tdee }} kcal，
+          按你的身体数据与目标推算的日常消耗。
         </p>
+        <div style="margin-top:8px">
+          <div class="ex-item" v-for="r in targetRows" :key="r.label">
+            <span>{{ r.label }}</span><div><b>{{ r.val }}</b></div>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:8px">这份目标和三餐页的达成率、四季周记的复盘用的是同一套口径。</p>
       </section>
 
       <section class="card">

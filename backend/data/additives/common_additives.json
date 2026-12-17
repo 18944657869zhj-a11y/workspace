@@ -1,0 +1,2448 @@
+[
+  {
+    "name": "D-异抗坏血酸及其钠盐",
+    "aliases": [
+      "D-异抗坏血酸钠"
+    ],
+    "category": "抗氧化剂、护色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "D-甘露糖醇",
+    "aliases": [],
+    "category": "甜味剂、乳化剂、膨松剂、稳定剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "DL-苹果酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "DL-苹果酸钠",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "L(+)-酒石酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "L(+)-酒石酸,dl-酒石酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "L-丙氨酸",
+    "aliases": [],
+    "category": "增味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "L-半胱氨酸盐酸盐",
+    "aliases": [],
+    "category": "面粉处理剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "L-苹果酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "L-苹果酸钠",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "dl-酒石酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "α-环状糊精",
+    "aliases": [],
+    "category": "稳定剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "β-环状糊精",
+    "aliases": [],
+    "category": "增稠剂、其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "β-胡萝卜素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "β-阿朴-8'-胡萝卜素醛",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "γ-环状糊精",
+    "aliases": [],
+    "category": "稳定剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "ε-聚赖氨酸",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "ε-聚赖氨酸盐酸盐",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "丁基羟基茴香醚",
+    "aliases": [
+      "简称“BHA”"
+    ],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "三氯蔗糖",
+    "aliases": [
+      "蔗糖素"
+    ],
+    "category": "甜味剂",
+    "risk_level": "低",
+    "note": "高倍甜味剂"
+  },
+  {
+    "name": "三赞胶",
+    "aliases": [],
+    "category": "增稠剂、稳定剂和凝固剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "丙二醇",
+    "aliases": [],
+    "category": "稳定剂和凝固剂、抗结剂、乳化剂、水分保持剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "丙二醇脂肪酸酯",
+    "aliases": [],
+    "category": "乳化剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "丙酸及其钠盐、钙盐",
+    "aliases": [
+      "丙酸钠",
+      "丙酸钙",
+      "丙酸"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "丙酸钙",
+    "aliases": [
+      "丙酸"
+    ],
+    "category": "防腐剂",
+    "risk_level": "低",
+    "note": "面包防霉",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "乙二胺四乙酸二钠",
+    "aliases": [],
+    "category": "稳定剂、凝固剂、抗氧化剂、防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乙二胺四乙酸二钠钙",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乙氧基喹",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乙酰化二淀粉磷酸酯",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乙酰化单、双甘油脂肪酸酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乙酰化双淀粉己二酸酯",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乙酸钠",
+    "aliases": [
+      "醋酸钠"
+    ],
+    "category": "酸度调节剂、防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳糖酶",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳糖醇",
+    "aliases": [
+      "4-β-D 吡喃半乳糖-D-山梨醇"
+    ],
+    "category": "乳化剂、稳定剂、增稠剂、甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳酸脂肪酸甘油酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳酸钙",
+    "aliases": [],
+    "category": "酸度调节剂、抗氧化剂、乳化剂、稳定剂和凝固剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳酸钠",
+    "aliases": [],
+    "category": "水分保持剂、酸度调节剂、抗氧化剂、膨松剂、增稠剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳酸钾",
+    "aliases": [],
+    "category": "水分保持剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "乳酸链球菌素",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "二丁基羟基甲苯",
+    "aliases": [
+      "简称“BHT”"
+    ],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "二氧化硅",
+    "aliases": [],
+    "category": "抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "二氧化碳",
+    "aliases": [],
+    "category": "防腐剂、其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "二氧化钛",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "二甲基二碳酸盐",
+    "aliases": [
+      "维果灵"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "亚硝酸钠",
+    "aliases": [
+      "亚硝酸盐",
+      "亚硝酸钾"
+    ],
+    "category": "护色剂、防腐剂",
+    "risk_level": "高",
+    "note": "腌腊肉制品，过量风险高"
+  },
+  {
+    "name": "亚硝酸钠,亚硝酸钾",
+    "aliases": [],
+    "category": "护色剂、防腐剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "亚硝酸钾",
+    "aliases": [],
+    "category": "护色剂、防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "亚铁氰化钠",
+    "aliases": [],
+    "category": "抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "亚铁氰化钾",
+    "aliases": [],
+    "category": "抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "亚铁氰化钾,亚铁氰化钠",
+    "aliases": [],
+    "category": "抗结剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "亚麻籽胶",
+    "aliases": [
+      "富兰克胶"
+    ],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "亮蓝及其铝色淀",
+    "aliases": [
+      "亮蓝铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "偏酒石酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "冰乙酸",
+    "aliases": [
+      "低压羰基化法"
+    ],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "冰结构蛋白",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "决明胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "刺云实胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "刺梧桐胶",
+    "aliases": [],
+    "category": "稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "半乳甘露聚糖",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "单,双甘油脂肪酸酯",
+    "aliases": [
+      "单硬脂酸甘油酯",
+      "单甘酯",
+      "分子蒸馏单甘酯"
+    ],
+    "category": "乳化剂、被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "单辛酸甘油酯",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "卡拉胶",
+    "aliases": [
+      "角叉菜胶"
+    ],
+    "category": "乳化剂、稳定剂、增稠剂",
+    "risk_level": "低",
+    "note": ""
+  },
+  {
+    "name": "双乙酰酒石酸单双甘油酯",
+    "aliases": [],
+    "category": "乳化剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "双乙酰酒石酸单双甘油酯(简称“DA-",
+    "aliases": [],
+    "category": "乳化剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "双乙酸钠",
+    "aliases": [
+      "二醋酸钠"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "可可壳色",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "可得然胶",
+    "aliases": [],
+    "category": "稳定剂和凝固剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "可溶性大豆多糖",
+    "aliases": [],
+    "category": "增稠剂、乳化剂、被膜剂、抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "叶绿素铜",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "叶绿素铜钠盐",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "叶绿素铜钾盐",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "叶黄素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "吗啉脂肪酸盐果蜡",
+    "aliases": [],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "呈味核苷酸二钠",
+    "aliases": [
+      "核苷酸二钠",
+      "5'-呈味核苷酸二钠"
+    ],
+    "category": "增味剂",
+    "risk_level": "低",
+    "note": "常与味精复配"
+  },
+  {
+    "name": "咖啡因",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "喹啉黄及其铝色淀",
+    "aliases": [
+      "喹啉黄铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "天然胡萝卜素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "天然苋菜红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "天门冬酰苯丙氨酸甲酯乙酰磺胺酸9",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "天门冬酰苯丙氨酸甲酯乙酰磺胺酸9)",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "姜黄",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "姜黄素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "安赛蜜",
+    "aliases": [
+      "乙酰磺胺酸钾",
+      "AK糖"
+    ],
+    "category": "甜味剂",
+    "risk_level": "中",
+    "note": "无糖饮料常见"
+  },
+  {
+    "name": "富马酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "富马酸一钠",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "对羟基苯甲酸酯类及其钠盐",
+    "aliases": [
+      "对羟基苯甲酸甲酯钠",
+      "对羟基苯甲酸乙酯",
+      "对羟基苯甲酸乙酯钠"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "山梨糖醇",
+    "aliases": [],
+    "category": "甜味剂、膨松剂、乳化剂、水分保持剂、稳定剂、增稠剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "山梨糖醇液",
+    "aliases": [],
+    "category": "甜味剂、膨松剂、乳化剂、水分保持剂、稳定剂、增稠剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "山梨酸及其钾盐",
+    "aliases": [
+      "山梨酸钾",
+      "山梨酸"
+    ],
+    "category": "防腐剂、抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "山梨酸钾",
+    "aliases": [
+      "山梨酸"
+    ],
+    "category": "防腐剂",
+    "risk_level": "低",
+    "note": "常见于饮料、酱料",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "己二酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "巴西棕榈蜡",
+    "aliases": [],
+    "category": "被膜剂、抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "异构化乳糖",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "异麦芽酮糖",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "微晶纤维素",
+    "aliases": [],
+    "category": "抗结剂、增稠剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "抗坏血酸",
+    "aliases": [
+      "维生素C"
+    ],
+    "category": "面粉处理剂、抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "抗坏血酸棕榈酸酯",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "抗坏血酸钙",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "抗坏血酸钠",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "改性大豆磷脂",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "新红及其铝色淀",
+    "aliases": [
+      "新红铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "日落黄",
+    "aliases": [],
+    "category": "合成色素",
+    "risk_level": "中",
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "日落黄及其铝色淀",
+    "aliases": [
+      "日落黄铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "明胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "普鲁兰多糖",
+    "aliases": [],
+    "category": "被膜剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "木松香甘油酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "木糖醇",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "木糖醇酐单硬脂酸酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "杨梅红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "松香季戊四醇酯",
+    "aliases": [],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "果胶",
+    "aliases": [],
+    "category": "乳化剂、稳定剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "果葡糖浆",
+    "aliases": [
+      "高果糖浆",
+      "果葡糖"
+    ],
+    "category": "添加糖",
+    "risk_level": "高",
+    "note": "含游离糖，控糖人群避开",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "柑橘黄",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬酸",
+    "aliases": [],
+    "category": "酸度调节剂、抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬酸一钠",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬酸亚锡二钠",
+    "aliases": [],
+    "category": "稳定剂和凝固剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬酸脂肪酸甘油酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬酸钠",
+    "aliases": [],
+    "category": "酸度调节剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬酸钾",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬酸铁铵",
+    "aliases": [],
+    "category": "抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "柠檬黄",
+    "aliases": [
+      "酒石黄"
+    ],
+    "category": "合成色素",
+    "risk_level": "中",
+    "note": "部分国家要求标注多动症提示",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "柠檬黄及其铝色淀",
+    "aliases": [
+      "柠檬黄铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "栀子蓝",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "栀子黄",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "核黄素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "桑椹红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "植物炭黑",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "植脂末",
+    "aliases": [
+      "奶精",
+      "咖啡伴侣"
+    ],
+    "category": "氢化植物油/反式脂肪风险",
+    "risk_level": "高",
+    "note": "可能含反式脂肪",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "植酸(又名肌醇六磷酸)",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "植酸(又名肌醇六磷酸),植酸钠",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "植酸钠",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "槐豆胶",
+    "aliases": [
+      "刺槐豆胶"
+    ],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "橡子壳棕",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氢化松香甘油酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氢化植物油",
+    "aliases": [
+      "部分氢化植物油",
+      "氢化油"
+    ],
+    "category": "反式脂肪风险",
+    "risk_level": "高",
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "氢氧化钙",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氢氧化钾",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氧化淀粉",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氧化羟丙基淀粉",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氧化铁红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "氧化铁黑",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "氨基乙酸",
+    "aliases": [
+      "甘氨酸"
+    ],
+    "category": "增味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氮气",
+    "aliases": [
+      "液氮"
+    ],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氯化钙",
+    "aliases": [],
+    "category": "稳定剂和凝固剂、增稠剂、其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氯化钾",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "氯化镁",
+    "aliases": [],
+    "category": "稳定剂和凝固剂、增味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "沙棘黄",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "沙蒿胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "没食子酸丙酯",
+    "aliases": [
+      "简称“PG”"
+    ],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "海藻酸丙二醇酯",
+    "aliases": [],
+    "category": "增稠剂、乳化剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "海藻酸钙",
+    "aliases": [
+      "褐藻酸钙"
+    ],
+    "category": "增稠剂、稳定剂和凝固剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "海藻酸钠",
+    "aliases": [
+      "褐藻酸钠"
+    ],
+    "category": "增稠剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "海藻酸钾",
+    "aliases": [
+      "褐藻酸钾"
+    ],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "液体二氧化碳",
+    "aliases": [
+      "煤气化法"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "淀粉磷酸酯钠",
+    "aliases": [
+      "磷酸酯淀粉",
+      "单淀粉磷酸酯"
+    ],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "溶菌酶",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "焦糖色",
+    "aliases": [
+      "加氨生产",
+      "焦糖色素"
+    ],
+    "category": "着色剂",
+    "risk_level": "低",
+    "note": "酱油、可乐常见"
+  },
+  {
+    "name": "爱德万甜",
+    "aliases": [
+      "N-{N-[3-(3-羟基-4-甲氧基苯基)丙基]-L-α-天冬氨酰}-L-苯丙氨酸-1-甲酯"
+    ],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "特丁基对苯二酚",
+    "aliases": [
+      "简称“TBHQ”"
+    ],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "玉米黄",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "玫瑰茄红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "环己基氨基磺酸钙",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "琥珀酸二钠",
+    "aliases": [],
+    "category": "增味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "琥珀酸单甘油酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "琼脂",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "瓜尔胶",
+    "aliases": [
+      "瓜尔豆胶"
+    ],
+    "category": "增稠剂",
+    "risk_level": "低",
+    "note": ""
+  },
+  {
+    "name": "甘油",
+    "aliases": [
+      "丙三醇"
+    ],
+    "category": "水分保持剂、乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "甘草抗氧化物",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "甘草酸盐",
+    "aliases": [
+      "甘草酸铵",
+      "甘草酸一钾",
+      "甘草酸三钾"
+    ],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "甜菊糖苷",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "甜菜红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "甜蜜素",
+    "aliases": [
+      "环己基氨基磺酸钠"
+    ],
+    "category": "甜味剂",
+    "risk_level": "中",
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "甜蜜素(又名环己基氨基磺酸钠)",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "田菁胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "甲基纤维素",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "甲壳素",
+    "aliases": [
+      "几丁质"
+    ],
+    "category": "增稠剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "番茄红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "番茄红素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "白油",
+    "aliases": [
+      "液体石蜡"
+    ],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "白砂糖",
+    "aliases": [
+      "砂糖",
+      "绵白糖"
+    ],
+    "category": "添加糖",
+    "risk_level": "中",
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "皂树皮提取物",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "皂荚糖胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "盐酸",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硅酸钙",
+    "aliases": [],
+    "category": "抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硝酸钠",
+    "aliases": [],
+    "category": "护色剂、防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硝酸钠,硝酸钾",
+    "aliases": [],
+    "category": "护色剂、防腐剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "硝酸钾",
+    "aliases": [],
+    "category": "护色剂、防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硫代二丙酸二月桂酯",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硫磺",
+    "aliases": [],
+    "category": "漂白剂、防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硫酸亚铁",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硫酸钙",
+    "aliases": [
+      "石膏"
+    ],
+    "category": "稳定剂和凝固剂、增稠剂、酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硫酸铝钾",
+    "aliases": [
+      "钾明矾)",
+      "硫酸铝铵(又名铵明矾"
+    ],
+    "category": "膨松剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硫酸锌",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硫酸镁",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硬脂酰乳酸钙",
+    "aliases": [],
+    "category": "乳化剂、稳定剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "硬脂酰乳酸钠",
+    "aliases": [],
+    "category": "乳化剂、稳定剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "硬脂酸",
+    "aliases": [
+      "十八烷酸"
+    ],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硬脂酸钙",
+    "aliases": [],
+    "category": "乳化剂、抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硬脂酸钾",
+    "aliases": [],
+    "category": "乳化剂、抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "硬脂酸镁",
+    "aliases": [],
+    "category": "乳化剂、抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸氢三钠",
+    "aliases": [
+      "倍半碳酸钠"
+    ],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸氢钠",
+    "aliases": [
+      "小苏打"
+    ],
+    "category": "膨松剂、酸度调节剂、稳定剂",
+    "risk_level": "低",
+    "note": ""
+  },
+  {
+    "name": "碳酸氢钾",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸氢铵",
+    "aliases": [],
+    "category": "膨松剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸钙",
+    "aliases": [
+      "轻质碳酸钙",
+      "重质碳酸钙"
+    ],
+    "category": "膨松剂、面粉处理剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸钠",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸钾",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸铵",
+    "aliases": [],
+    "category": "膨松剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "碳酸镁",
+    "aliases": [
+      "轻质碳酸镁",
+      "重质碳酸镁"
+    ],
+    "category": "面粉处理剂、膨松剂、稳定剂、抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "磷脂",
+    "aliases": [],
+    "category": "抗氧化剂、乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "磷酸化二淀粉磷酸酯",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "磷酸氢二钠",
+    "aliases": [
+      "磷酸盐"
+    ],
+    "category": "酸度调节剂/水分保持剂",
+    "risk_level": "低",
+    "note": "肾病患者注意磷摄入",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "磷酸酯双淀粉",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "稳定态二氧化氯",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "竹叶抗氧化物",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "糖精钠",
+    "aliases": [
+      "糖精"
+    ],
+    "category": "甜味剂、增味剂",
+    "risk_level": "高",
+    "note": "儿童食品不建议"
+  },
+  {
+    "name": "索马甜",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "紫甘薯色素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "紫胶",
+    "aliases": [
+      "虫胶"
+    ],
+    "category": "被膜剂,胶姆糖基础剂、着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "紫胶红",
+    "aliases": [
+      "虫胶红"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "紫草红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "红曲米",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "红曲米,红曲红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "红曲红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "红曲黄色素",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "红米红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "红花黄",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "纤维素",
+    "aliases": [],
+    "category": "抗结剂、稳定剂和凝固剂、增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "纳他霉素",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "纽甜",
+    "aliases": [
+      "N-[N-(3",
+      "3-二甲基丁基)]-L-α-天门冬氨-L-苯丙氨酸1-甲酯"
+    ],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "结冷胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "维生素E",
+    "aliases": [
+      "dl-α-生育酚",
+      "d-α-生育酚",
+      "混合生育酚浓缩物"
+    ],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "罗望子多糖胶",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "罗汉果甜苷",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "羟丙基二淀粉磷酸酯",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "羟丙基淀粉",
+    "aliases": [],
+    "category": "增稠剂、膨松剂、乳化剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "羟丙基甲基纤维素",
+    "aliases": [
+      "简称“HPMC”"
+    ],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "羟基硬脂精",
+    "aliases": [
+      "氧化硬脂精"
+    ],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "羧甲基淀粉钠",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "羧甲基纤维素钠",
+    "aliases": [],
+    "category": "增稠剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "联苯醚",
+    "aliases": [
+      "二苯醚"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚丙烯酸钠",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚乙二醇",
+    "aliases": [],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚乙烯醇",
+    "aliases": [],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚二甲基硅氧烷及其乳液",
+    "aliases": [
+      "聚二甲基硅氧烷乳液"
+    ],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚天冬氨酸钾",
+    "aliases": [],
+    "category": "稳定剂和凝固剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚甘油脂肪酸酯",
+    "aliases": [],
+    "category": "乳化剂、稳定剂、增稠剂、抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚甘油蓖麻醇酸酯",
+    "aliases": [
+      "简称“PGPR”"
+    ],
+    "category": "乳化剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "聚葡萄糖",
+    "aliases": [],
+    "category": "增稠剂、膨松剂、水分保持剂、稳定剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "肉桂醛",
+    "aliases": [],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "肌苷酸二钠",
+    "aliases": [],
+    "category": "增味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "胭脂树橙",
+    "aliases": [
+      "红木素",
+      "降红木素"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "胭脂红及其铝色淀",
+    "aliases": [
+      "胭脂红铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "胭脂虫红及其铝色淀",
+    "aliases": [
+      "胭脂虫红铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "脱乙酰甲壳素",
+    "aliases": [
+      "壳聚糖"
+    ],
+    "category": "增稠剂、被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "脱氢乙酸及其钠盐",
+    "aliases": [
+      "脱氢乙酸钠",
+      "脱氢乙酸"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "花生衣红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "苋菜红及其铝色淀",
+    "aliases": [
+      "苋菜红铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "苯甲酸及其钠盐",
+    "aliases": [
+      "苯甲酸钠",
+      "苯甲酸"
+    ],
+    "category": "防腐剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "苯甲酸钠",
+    "aliases": [
+      "苯甲酸"
+    ],
+    "category": "防腐剂",
+    "risk_level": "中",
+    "note": "汽水、酱油中常见",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "茶多酚",
+    "aliases": [
+      "维多酚",
+      "简称“TP”"
+    ],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "茶多酚棕榈酸酯",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "茶黄素",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "菊花黄浸膏",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "萝卜红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "葡萄皮红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "葡萄糖酸-δ-内酯",
+    "aliases": [],
+    "category": "稳定和凝固剂、酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "葡萄糖酸亚铁",
+    "aliases": [],
+    "category": "护色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "葡萄糖酸钠",
+    "aliases": [],
+    "category": "酸度调节剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "蓝锭果红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "蔗糖脂肪酸酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "藻蓝",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "蜂蜡",
+    "aliases": [],
+    "category": "被膜剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "诱惑红",
+    "aliases": [],
+    "category": "合成色素",
+    "risk_level": "中",
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "诱惑红及其铝色淀",
+    "aliases": [
+      "诱惑红铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "谷氨酰胺转氨酶",
+    "aliases": [],
+    "category": "稳定剂和凝固剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "谷氨酸钠",
+    "aliases": [
+      "味精"
+    ],
+    "category": "增味剂",
+    "risk_level": "低",
+    "note": ""
+  },
+  {
+    "name": "赤藓糖醇",
+    "aliases": [
+      "赤藓醇"
+    ],
+    "category": "甜味剂",
+    "risk_level": "低",
+    "note": "糖醇类，过量易腹泻",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "赤藓糖醇6",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "赤藓糖醇6)",
+    "aliases": [],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "赤藓红及其铝色淀",
+    "aliases": [
+      "赤藓红铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "起酥油",
+    "aliases": [],
+    "category": "高饱和脂肪/反式脂肪风险",
+    "risk_level": "高",
+    "note": "烘焙食品常见",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "越橘红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "辛,癸酸甘油酯",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "辛烯基琥珀酸淀粉钠",
+    "aliases": [],
+    "category": "乳化剂、其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "辣椒橙",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "辣椒油树脂",
+    "aliases": [],
+    "category": "增味剂、着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "辣椒红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "达瓦树胶",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "迷迭香提取物8",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "迷迭香提取物8)",
+    "aliases": [],
+    "category": "抗氧化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "酒石酸氢钾",
+    "aliases": [],
+    "category": "膨松剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "酒石酸铁",
+    "aliases": [],
+    "category": "抗结剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "酪蛋白酸钠",
+    "aliases": [
+      "酪朊酸钠"
+    ],
+    "category": "乳化剂、其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "酶解大豆磷脂",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "酸处理淀粉",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "酸性红",
+    "aliases": [
+      "偶氮玉红"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "醋酸酯淀粉",
+    "aliases": [],
+    "category": "增稠剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "金樱子棕",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "铵磷脂",
+    "aliases": [],
+    "category": "乳化剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "阿力甜",
+    "aliases": [
+      "L-α-天冬氨酰-N-(2",
+      "2",
+      "4",
+      "4-四甲基-3-硫化三亚甲基)-D-丙氨酰胺"
+    ],
+    "category": "甜味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "阿拉伯胶",
+    "aliases": [],
+    "category": "增稠剂、其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "阿斯巴甜",
+    "aliases": [
+      "天门冬酰苯丙氨酸甲酯",
+      "天冬酰苯丙氨酸甲酯"
+    ],
+    "category": "甜味剂",
+    "risk_level": "中",
+    "note": "苯丙酮尿症患者禁用"
+  },
+  {
+    "name": "靛蓝及其铝色淀",
+    "aliases": [
+      "靛蓝铝色淀"
+    ],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "食用香精",
+    "aliases": [
+      "食用香料",
+      "香精"
+    ],
+    "category": "食用香料",
+    "risk_level": "中",
+    "note": "成分不公开，敏感人群留意",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "高粱红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "高锰酸钾",
+    "aliases": [],
+    "category": "其他",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "鸟苷酸二钠",
+    "aliases": [],
+    "category": "增味剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "麦芽糖醇",
+    "aliases": [],
+    "category": "甜味剂、稳定剂、水分保持剂、乳化剂、膨松剂、增稠剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "麦芽糖醇液",
+    "aliases": [],
+    "category": "甜味剂、稳定剂、水分保持剂、乳化剂、膨松剂、增稠剂",
+    "risk_level": null,
+    "note": "",
+    "source": "GB 2760-2024"
+  },
+  {
+    "name": "黄原胶",
+    "aliases": [
+      "汉生胶",
+      "黄胶"
+    ],
+    "category": "稳定剂、增稠剂",
+    "risk_level": "低",
+    "note": "膳食纤维类多糖"
+  },
+  {
+    "name": "黑加仑红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  },
+  {
+    "name": "黑豆红",
+    "aliases": [],
+    "category": "着色剂",
+    "risk_level": null,
+    "note": ""
+  }
+]

@@ -20,6 +20,7 @@ from sqlalchemy import (
     Text,
     func,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.infra.db import Base
@@ -144,16 +145,16 @@ class MealItem(AuditMixin, Base):
 
 
 class FridgeItem(AuditMixin, Base):
-    """冰箱里的一件食材。"""
+    """冰箱里的一件库存物品。"""
 
     __tablename__ = "fridge_items"
-    __table_args__ = {"comment": "冰箱管家表：用户登记的库存食材"}
+    __table_args__ = {"comment": "冰箱管家表：用户登记的库存物品"}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True, comment="所属用户ID"
     )
-    name: Mapped[str] = mapped_column(String(50), comment="食材名称")
+    name: Mapped[str] = mapped_column(String(50), comment="物品名称")
     quantity: Mapped[str] = mapped_column(String(30), default="1 份", comment="数量描述，如「1 份」「500g」")
     location: Mapped[str] = mapped_column(
         String(10), default="冷藏", comment="存放位置：冷藏/冷冻/常温"
@@ -161,7 +162,20 @@ class FridgeItem(AuditMixin, Base):
     category: Mapped[str] = mapped_column(
         String(10), default="其他", comment="食材分类：谷薯/蔬果/肉蛋/豆奶/其他"
     )
-    expiry_date: Mapped[date] = mapped_column(Date, index=True, comment="保质期截止日期")
+    expiry_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True, index=True, comment="保质期截止日期，NULL 表示未设置"
+    )
+    item_type: Mapped[str] = mapped_column(
+        String(20), default="ingredient", comment="物品类型：ingredient食材/leftover剩菜熟食"
+    )
+    alias: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="别名")
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True, comment="备注")
+    production_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="生产日期或放入冰箱日期"
+    )
+    shelf_life_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="保质天数或建议食用天数"
+    )
     added_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), comment="入库时间"
     )
@@ -197,6 +211,35 @@ class Ingredient(AuditMixin, Base):
     )
     source: Mapped[str] = mapped_column(
         String(100), default="中国食物成分表 第6版", comment="数据来源"
+    )
+
+
+class Additive(AuditMixin, Base):
+    """食品添加剂词典：食查查认配料时的参照数据（只读参考数据，启动时全量载入内存）。
+
+    名称与功能类别取自 GB 2760-2024 的附表；风险等级是产品判断，标准里没有这一列，
+    所以允许为空——空表示「未人工评级」，评分逻辑只对 高/中 两级扣分，不会误判。
+    """
+
+    __tablename__ = "additives"
+    __table_args__ = {"comment": "食品添加剂词典：配料表识别的参照数据"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    name: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, comment="标准名称，如「山梨酸钾」"
+    )
+    aliases: Mapped[str] = mapped_column(
+        Text, default="[]", comment="别名/俗称 JSON 数组，如 [\"山梨酸\"]"
+    )
+    category: Mapped[str] = mapped_column(
+        String(32), index=True, comment="功能类别，如「防腐剂」「甜味剂」"
+    )
+    risk_level: Mapped[str | None] = mapped_column(
+        String(8), nullable=True, comment="风险等级：低/中/高；NULL 表示未评级"
+    )
+    note: Mapped[str] = mapped_column(String(255), default="", comment="备注（使用范围或提示）")
+    source: Mapped[str] = mapped_column(
+        String(100), default="GB 2760-2024", comment="数据来源"
     )
 
 
@@ -257,3 +300,20 @@ class WeeklyReport(AuditMixin, Base):
     start_date: Mapped[date] = mapped_column(Date, index=True, comment="统计开始日期")
     end_date: Mapped[date] = mapped_column(Date, index=True, comment="统计结束日期")
     report_json: Mapped[str] = mapped_column(Text, default="{}", comment="周报结构化内容 JSON")
+
+
+class KbParentChunk(AuditMixin, Base):
+    """知识库父块表：按章节存原文，子块命中后回这里取完整上下文。"""
+
+    __tablename__ = "kb_parent_chunks"
+    __table_args__ = {"comment": "知识库父块表"}
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, comment="父块ID（来源+章节哈希，幂等）")
+    source: Mapped[str] = mapped_column(String(200), index=True, comment="来源文档名")
+    section: Mapped[str] = mapped_column(String(300), comment="章节标题")
+    page_start: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="起始物理页码")
+    page_end: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="结束物理页码")
+    content: Mapped[str] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), comment="章节正文（含表格 HTML）"
+    )
+    source_url: Mapped[str] = mapped_column(String(500), default="", comment="官方原件链接")

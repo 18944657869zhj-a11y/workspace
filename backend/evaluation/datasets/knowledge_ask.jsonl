@@ -1,0 +1,3 @@
+{"question": "每天吃多少盐合适？", "must_contain": ["盐", "克"], "expect_sources": true}
+{"question": "每天要喝多少水？", "must_contain": ["水"], "expect_sources": true}
+{"question": "这道题完全不在知识库里的虚构星球食谱", "expect_refused_or_empty_sources": true}

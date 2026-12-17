@@ -58,8 +58,7 @@ export async function compressImage(file, maxSide = 1600, quality = 0.85) {
   }
 }
 
-export const DISCLAIMER =
-  '分析结果声明：以上分析结果均为AI分析返回结果，仅供参考，不具有营养学诊断、建议或处方意义。<br><br>AI训练和参考数据均基于：中国营养学会《中国居民膳食指南(2022)》《中国居民膳食营养素参考摄入量(2023)》、中国疾控中心营养与健康所《中国食物成分表》、国家卫健委食养指南、GB28050、USDA FoodData 等。'
+export { DISCLAIMER } from './result-html'
 
 // ==================== 鉴权与档案 ====================
 export async function authLogin(username, password) {
@@ -132,12 +131,6 @@ export async function replacePlanItem(itemId, reason = '换个口味') {
   return post(`/meal-plan/items/${itemId}/replace`, { reason })
 }
 
-// 今日建议：当天摄入对照目标 + 膳食指南检索生成。失败返回 { offline, message }，由调用方降级
-export async function loadAdvice() {
-  const d = await safeJson(`${API_BASE}/nutrition/advice`)
-  return d?.code === 0 ? d.data : { offline: true, message: d?.message || '建议服务暂不可用' }
-}
-
 // ==================== 通用 ====================
 // 本地时区的 YYYY-MM-DD。toISOString 是 UTC，早上 8 点前会算成前一天
 export function localDate(date = new Date()) {
@@ -175,6 +168,81 @@ export async function streamPost(path, body, onEvent) {
   } catch {
     return false
   }
+}
+
+// 把流式返回的菜谱文本拆成结构化卡片：菜品 / 食材 / 步骤 / 总耗时 / 小提示。
+// 后端提示词规定了这几行格式，边生成边解析就能边出卡片，不必等全文。
+export function parseRecipeText(text = '') {
+  const dishes = []
+  let tip = ''
+  let total = ''
+  let collecting = false // 「做法及耗时：」后面可能是一整行，也可能是多行分步
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line) continue
+    const dish = dishes.at(-1)
+    let m
+    if ((m = line.match(/^菜品\s*\d*\s*[:：]\s*(.+)$/))) {
+      collecting = false
+      dishes.push({ name: m[1], ingredients: [], amount: '', reason: '', steps: [], timeMin: 0, kcal: 0 })
+    } else if (dish && (m = line.match(/^食材\s*[:：]\s*(.+)$/))) {
+      collecting = false
+      dish.ingredients = splitIngredient(m[1])
+    } else if (dish && (m = line.match(/^用量\s*[:：]\s*(.+)$/))) {
+      collecting = false
+      dish.amount = m[1]
+    } else if (dish && (m = line.match(/^理由\s*[:：]\s*(.+)$/))) {
+      collecting = false
+      dish.reason = m[1]
+    } else if (dish && (m = line.match(/^耗时\s*[:：]\s*(.+)$/))) {
+      collecting = false
+      readCost(dish, m[1])
+    } else if (dish && (m = line.match(/^做法(?:及耗时)?\s*[:：]\s*(.*)$/))) {
+      collecting = true
+      if (m[1].trim()) pushSteps(dish, m[1])
+    } else if (dish && (m = line.match(/^总耗时\s*[:：]?\s*约?\s*(\d+)/))) {
+      dish.timeMin = Number(m[1])
+    } else if ((m = line.match(/^合计\s*[:：]\s*(.+)$/))) {
+      collecting = false
+      total = m[1]
+    } else if ((m = line.match(/^(?:小提示|提示|营养提示)\s*[:：]\s*(.+)$/))) {
+      collecting = false
+      tip = m[1]
+    } else if (collecting && dish) {
+      pushSteps(dish, line) // 模型把步骤拆成多行时也要接住
+    }
+  }
+  return { dishes, tip, total }
+}
+
+const splitNames = (s) => s.split(/[、,，;；]/).map((x) => x.trim()).filter(Boolean)
+
+// 食材里的括号补充说明（「干辣椒（常备调料，请确认」）不该被当成两样食材
+const splitIngredient = (s) => splitNames(s.replace(/（[^）]*）|\([^)]*\)/g, ''))
+
+// 「耗时：25分钟 · 约350kcal」：时间和热量各自抽数字
+function readCost(dish, text) {
+  dish.timeMin = Number(text.match(/(\d+)\s*分钟/)?.[1] || 0)
+  dish.kcal = Number(text.match(/(\d+)\s*(?:kcal|千卡)/i)?.[1] || 0)
+}
+
+// 步骤只按分号断句，逗号是句子里的停顿，不能切（否则「番茄洗净，切成小块」会被拆成两条）
+function pushSteps(dish, chunk) {
+  const time = chunk.match(/总耗时\s*约?\s*(\d+)/)
+  if (time) dish.timeMin = Number(time[1])
+  const parts = chunk
+    .split(/[;；]/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.includes('总耗时'))
+    .map((s) => s.replace(/^第[一二三四五六七八九十\d]+步[:：]?\s*/, '').replace(/[。.，,]+$/, ''))
+  dish.steps.push(...parts.filter(Boolean))
+}
+
+// 单道菜换一换：拿回替换后的那张卡片，其余菜不动
+export async function replaceDish(payload) {
+  const d = await post('/what-to-eat/recipes/replace', payload)
+  if (d?.code === 0) return d.data
+  throw new Error(d?.message || '换菜失败，请重试')
 }
 
 // ==================== 识图 ====================
@@ -265,113 +333,27 @@ export async function askKnowledge(question, topK = 4) {
   return { offline: true, message: d?.message || '问答服务暂不可用' }
 }
 
+export async function askAssistant(message, intent = null) {
+  const body = { message }
+  if (intent) body.intent = intent
+  const d = await post('/assistant/chat', body)
+  if (d?.code === 0) return d.data
+  return { offline: true, answer: d?.message || '助手暂不可用', intent: intent || 'guide', sources: [] }
+}
+
 // ==================== 冰箱 ====================
 export async function loadFridge() {
   const d = await safeJson(`${API_BASE}/fridge/ingredients`)
-  return d?.code === 0 ? d.data : { items: [], counts: {} }
+  const data = d?.code === 0 ? d.data : { items: [], counts: {} }
+  // 冰箱食材名存一份到 store，方案结果据此判断哪些食材是「你冰箱里有的」
+  store.fridgeNames = (data.items || []).filter((it) => it.item_type !== 'leftover').map((it) => it.name)
+  return data
 }
 
 export const deleteFridgeItem = (id) =>
   safeJson(`${API_BASE}/fridge/ingredients/${id}`, { method: 'DELETE' })
 
-// ==================== 动态结果 HTML 生成（供组件 v-html 渲染，与原版逐字一致） ====================
-// 菜谱卡片：备菜单（带热量/耗时）与出菜单（只列食材）共用
-const recipeCardHtml = (r, withMeta) =>
-  `<div class="recipe-card"><div class="recipe-name">${r.name}</div>` +
-  (withMeta ? `<div class="recipe-meta">🔥 ${r.calories} kcal · ⏱ ${r.time_min} 分钟 · ${r.difficulty || ''}</div>` : '') +
-  `<div class="recipe-ing">${withMeta ? '🧺' : '食材：'} ${(r.ingredients || []).map((i) => `${i.name} ${i.amount}`).join('、')}</div>` +
-  `<ol class="recipe-steps">${(r.steps || []).map((s) => `<li>${s}</li>`).join('')}</ol></div>`
+export {
+  recipeListHtml, orderResultHtml, labelResultHtml, boxResultHtml, rzFoodsHtml, rzSummaryHtml,
+} from './result-html'
 
-export function recipeListHtml(data) {
-  const list = data.recipes || []
-  return (
-    (list.length ? '' : `<div class="f-empty">${data.tip || '暂无菜谱'}</div>`) +
-    (data.tip && list.length ? `<div class="recipe-tip">💡 ${data.tip}</div>` : '') +
-    list.map((r) => recipeCardHtml(r, true)).join('')
-  )
-}
-
-export function eatResultHtml(r, meal) {
-  return (
-    `<div style="font-size:14px;line-height:1.9">推荐配餐：<br>餐次：${meal}<br>` +
-    `    一句固定文案："以下是推荐的居家菜品，可通过【任意门】按钮复制名称，前往各平台App观看视频或图文做法，也可以点外卖、下馆子哦。"` +
-    (r.recipes || []).map((x, i) => `<br>菜品${i + 1}：<b>${x.name}</b><br>做法及耗时：${(x.steps || []).join('；')}；总耗时${x.time_min || 20}分钟`).join('') +
-    `    <br><br>推荐理由：搭配富含优质蛋白与蔬菜，助力膳食均衡，增强身体抵抗力。` +
-    `    <br><br>推荐馆子/外卖：鲁菜馆（鲁菜）、日式料理店（日料）、清真轻食馆（轻食）` +
-    `    </div><div class="rz-actions" style="margin-top:20px"><button class="btn btn-dark half">分享到微信</button><button class="btn btn-primary half">回到首页</button></div>` +
-    `    <div class="disclaimer">本次结果已保存，可前往「我的 → 功能使用记录」再次查看<br><br>${DISCLAIMER}</div>`
-  )
-}
-
-export function orderResultHtml(d) {
-  return (
-    `<div class="card-title" style="margin-top:14px">点菜评估</div>` +
-    (d.data.dishes || [])
-      .map((x) => `<div class="risk-row"><span class="risk-level ${x.recommend ? '低' : '高'}">${x.recommend ? '推荐' : '少点'}</span><span><b>${x.name}</b> ${x.reason || ''}</span></div>`)
-      .join('') +
-    `<div class="recipe-tip">💡 ${d.data.pairing || ''}</div><div class="disclaimer">${DISCLAIMER}</div>`
-  )
-}
-
-export function labelResultHtml(r) {
-  return (
-    `<div class="label-verdict"><span class="lv-badge ${r.verdict || '谨慎'}">${r.verdict || '解读完成'}</span><span class="label-score">安全评分 ${r.score ?? '-'}/10</span></div>` +
-    (r.risks || []).map((x) => `<div class="risk-row"><span class="risk-level ${x.level}">${x.level}</span><span><b>${x.name}</b>：${x.reason}</span></div>`).join('') +
-    (r.good_points?.length ? `<div class="label-section"><b>✅ 亮点</b>：${r.good_points.join('；')}</div>` : '') +
-    `<div class="label-section"><b>📝 总结</b>：${r.summary || ''}</div><div class="recipe-tip">💡 ${r.advice || ''}</div><div class="disclaimer">${DISCLAIMER}</div>`
-  )
-}
-
-export function cookResultHtml(r, people) {
-  return (
-    `<div style="font-size:14px;line-height:1.9">大厨甄选心得：用现有食材，搭配鲁菜鲜咸口，给${people}准备的一餐。<br>` +
-    `    已用食材统计：本套菜品共使用了你提供的食材<br>估计总成本：约65元<br>建议加购食材：大米、青椒、土豆、大葱、生姜、生抽、盐<br>` +
-    `    以下菜品建议制作顺序：先焖米饭，再准备配菜。<br>估计总时长：约45分钟</div>` +
-    (r.recipes || [])
-      .map((x) => recipeCardHtml(x, false))
-      .join('') +
-    `<div class="rz-actions"><button class="btn btn-dark half">分享到微信</button><button class="btn btn-primary half">回到首页</button></div><div class="disclaimer">${DISCLAIMER}</div>`
-  )
-}
-
-export function boxResultHtml(mood) {
-  return (
-    `<div style="font-size:14px;line-height:1.9">` +
-    `    心情食话：今日${mood}，就用咸鲜喷香的好饭配爽朗心情。<br>` +
-    `    星座食话：今日星象不明，但胃口有数，吃点扎实劲的咸鲜口。<br>` +
-    `    生肖食话：生肖属猴，今日宜沾暖黄亮色吃食。<br>` +
-    `    性格食话：人格未填，先按通用快乐学开方。<br><br>` +
-    `    今日禁忌食材：冰饮<br><br>` +
-    `    真命天菜，选你所爱：<br>${['清鲁味酱烧牛肉饭', '清炒时蔬', '清真羊汤', '三文鱼刺身', '苹果片', '大麦茶'].map((x, i) => `菜品${i + 1}：${x}`).join('<br>')}<br><br>` +
-    `    抽象大食话：四路食话凑出咸鲜暖香的路子，选了鲁味主菜配米饭，刚好贴合${mood}的心情。<br>` +
-    `    以上分析肯定含有非科学甚至伪科学的抽象成分，请留意甄别和选择采纳。大象无形，小抽怡情~（AI生成）` +
-    `    </div><div class="rz-actions" style="margin-top:20px"><button class="btn btn-dark half">分享到微信</button><button class="btn btn-primary half">回到首页</button></div><div class="disclaimer">${DISCLAIMER}</div>`
-  )
-}
-
-export function rzFoodsHtml(result) {
-  return (
-    '<div class="card-title">食物信息</div>' +
-    result.foods
-      .map(
-        (f) => `
-      <div class="rz-food-item">
-        <div><div class="rz-food-name">${f.name}</div><div class="rz-food-sub">${f.note ? f.note + ' · ' : ''}${f.category || '未匹配'} · ${f.weight_g}g${f.confidence && f.confidence < 1 ? ` · 置信 ${Math.round(f.confidence * 100)}%` : ''}</div></div>
-        <b>${f.nutrition ? f.nutrition.calories + ' kcal' : '待换算'}</b>
-      </div>`
-      )
-      .join('')
-  )
-}
-
-export function rzSummaryHtml(result) {
-  const s = result.summary || {}
-  return (
-    '<div class="card-title">主要营养</div>' +
-    `<div class="rz-summary-row"><span>🐟 蛋白质</span><b>${s.protein_g ?? '-'} g</b></div>` +
-    `<div class="rz-summary-row"><span>🥬 膳食纤维</span><b>${s.fiber_g ?? '-'} g</b></div>` +
-    `<div class="rz-summary-row"><span>🍞 碳水化合物</span><b>${s.carbs_g ?? '-'} g</b></div>` +
-    `<div class="rz-summary-row"><span>🧀 脂肪</span><b>${s.fat_g ?? '-'} g</b></div>` +
-    `<div class="rz-summary-row"><span>🔥 热量</span><b>${s.calories ?? '-'} kcal</b></div>`
-  )
-}

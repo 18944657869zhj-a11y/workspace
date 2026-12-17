@@ -1,7 +1,8 @@
 <script setup>
 import { ref } from 'vue'
 import { store, setStep, closeOverlay } from '../../store'
-import { API_BASE, compressImage, safeJson, labelResultHtml } from '../../api'
+import { API_BASE, compressImage, safeJson } from '../../api'
+import { labelResultHtml } from '../../result-html'
 import { toast } from '../../ui'
 
 const resultHtml = ref('')
