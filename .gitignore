@@ -16,6 +16,7 @@ frontend-vue/dist/
 # 本地产物与编辑器
 generated-images/
 .idea/
+.trae-html-share-packages/
 
 # apk 反编译中间产物：保留 apk 包与说明，别把解出来的几千个文件塞进库
 apk/decoded/
