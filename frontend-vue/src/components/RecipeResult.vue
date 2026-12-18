@@ -13,13 +13,18 @@ const props = defineProps({
   mode: { type: String, default: 'eat' },
   loading: { type: Boolean, default: false },
 })
-const emit = defineEmits(['back', 'ask'])
+const emit = defineEmits(['back'])
 
 const parsed = computed(() => parseRecipeText(props.text))
-// 换过的菜按卡片下标覆盖，重新生成时清空
+// 换过 / 删过的菜按原始下标记，重新生成时清空
 const overrides = ref({})
-watch(() => props.text, () => { overrides.value = {} })
-const dishes = computed(() => parsed.value.dishes.map((d, i) => ({ ...d, ...(overrides.value[i] || {}) })))
+const removed = ref(new Set())
+watch(() => props.text, () => { overrides.value = {}; removed.value = new Set() })
+const dishes = computed(() =>
+  parsed.value.dishes
+    .map((d, i) => ({ ...d, ...(overrides.value[i] || {}), idx: i }))
+    .filter((d) => !removed.value.has(d.idx))
+)
 
 const allIngredients = computed(() => [...new Set(dishes.value.flatMap((d) => d.ingredients))])
 const fridgeHits = computed(() => allIngredients.value.filter(isFridge))
@@ -34,9 +39,10 @@ const apply = () => {
 }
 
 const swapping = ref(-1)
-const swap = async (index) => {
-  const dish = dishes.value[index]
-  swapping.value = index
+const swap = async (idx) => {
+  const dish = dishes.value.find((d) => d.idx === idx)
+  if (!dish) return
+  swapping.value = idx
   try {
     const next = await replaceDish({
       dish_name: dish.name,
@@ -47,7 +53,7 @@ const swap = async (index) => {
     })
     overrides.value = {
       ...overrides.value,
-      [index]: {
+      [idx]: {
         name: next.name || dish.name,
         ingredients: next.ingredients || [],
         amount: next.amount || '',
@@ -63,12 +69,8 @@ const swap = async (index) => {
   swapping.value = -1
 }
 
-const followup = ref('')
-const send = () => {
-  const q = followup.value.trim()
-  if (!q) return
-  followup.value = ''
-  emit('ask', q)
+const remove = (idx) => {
+  removed.value = new Set(removed.value).add(idx)
 }
 </script>
 
@@ -93,15 +95,16 @@ const send = () => {
 
       <div class="rr-loading" v-if="loading && !dishes.length">🥝 正在按你的档案和冰箱库存编排…</div>
 
-      <div class="rr-card" v-for="(d, i) in dishes" :key="i">
+      <div class="rr-card" v-for="(d, i) in dishes" :key="d.idx">
         <div class="rr-head">
           <span class="rr-no">{{ i + 1 }}</span>
           <div class="rr-name">{{ d.name }}</div>
           <span class="rr-time" v-if="d.timeMin">⏱ {{ d.timeMin }} 分钟</span>
           <span class="rr-time" v-if="d.kcal">🔥 {{ d.kcal }} kcal</span>
-          <button class="rr-swap" :disabled="swapping === i" @click="swap(i)">
-            {{ swapping === i ? '换…' : '换一换' }}
+          <button class="rr-swap" :disabled="swapping === d.idx" @click="swap(d.idx)">
+            {{ swapping === d.idx ? '换…' : '换一换' }}
           </button>
+          <button class="rr-del" type="button" @click="remove(d.idx)">删除</button>
         </div>
         <div class="rr-ing" v-if="d.ingredients.length">
           <span
@@ -127,14 +130,6 @@ const send = () => {
         </button>
         <div class="rr-note" v-if="adopted">
           已应用到「三餐 · 日记」，标签记的是单个食材，可在日记里点开删改。实际吃了什么以你拍照/手填的记录为准。
-        </div>
-        <div class="f-search wrap" style="margin-top:12px">
-          <input
-            v-model="followup"
-            :placeholder="isEat ? '不满意？再说一句：少放辣、换更快的做法…' : '想调一下？比如：火候再写细一点'"
-            @keyup.enter="send"
-          >
-          <span @click="send">➤</span>
         </div>
       </template>
     </div>

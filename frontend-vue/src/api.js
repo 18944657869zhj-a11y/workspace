@@ -1,6 +1,8 @@
 import { clearAuth, setAuth, store } from './store'
 
-export const API_BASE = import.meta.env.VITE_API_BASE || '/api'
+// 开发直连后端，避免 Vite 代理把 SSE 攒成整包；生产仍走同域 /api
+export const API_BASE =
+  import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? 'http://127.0.0.1:8000/api' : '/api')
 
 // 请求容错：自动注入 Bearer Token；401 时清理会话并唤起登录；网络失败兜底为 code:-1
 export const safeJson = async (url, opts = {}) => {

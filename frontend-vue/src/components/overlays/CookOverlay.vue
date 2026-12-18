@@ -3,7 +3,6 @@ import { ref, watch } from 'vue'
 import { store, closeOverlay, setStep } from '../../store'
 import { streamPost } from '../../api'
 import { toast } from '../../ui'
-import { useStepLoader } from '../../composables/useStepLoader'
 import RecipeResult from '../RecipeResult.vue'
 
 const people = ref('2人')
@@ -12,8 +11,6 @@ const skill = ref('新手')
 const skillModal = ref(false)
 const loading = ref(false)
 const draft = ref('')
-// 一段对话一个 thread_id：同一 thread 下的追问，后端会把上一版菜单一起带上
-const threadId = ref('')
 
 // 食材选择：点击分类里的食材 → 变成标签进入搜索框区域
 const searchText = ref('')
@@ -52,8 +49,6 @@ const matchIng = (name) => {
   return !kw || name.includes(kw)
 }
 
-const { html: loaderHtml, stage, finish, reset } = useStepLoader()
-
 const SKILLS = {
   摊手: { quote: '我："厨房与我无关，开火就算成功。"<br>别指望我，外卖才是真爱。', dishes: '招牌菜：泡面、外卖、即食快餐' },
   新手: { quote: '我："我能安全地把食物做熟，"<br>味道还行，但时而担心咸淡和火候。', dishes: '招牌菜：番茄炒蛋、清蒸鱼、煮面荤素调味、拍黄瓜' },
@@ -64,8 +59,14 @@ const skillKeys = ['摊手', '新手', '能手', '大师']
 const skillQuote = () => SKILLS[skill.value].quote
 const skillDishes = () => SKILLS[skill.value].dishes
 
-// 出菜单与追问共用，区别只在 followup 是否为空
-const runStream = async (followupText = '') => {
+const start = async () => {
+  if (!selected.value.length) {
+    toast('请先在上方选择至少一种食材')
+    return
+  }
+  loading.value = true
+  draft.value = ''
+  setStep('cook', 'result')
   const body = new FormData()
   body.append('meal_type', meal.value)
   body.append('people_count', parseInt(people.value))
@@ -73,47 +74,18 @@ const runStream = async (followupText = '') => {
   body.append('skill', skill.value)
   body.append('mode', 'cook')
   body.append('dishes', 2)
-  body.append('thread_id', threadId.value)
-  if (followupText) body.append('followup', followupText)
   let streaming = false
   const streamed = await streamPost('/what-to-eat/recipes/stream', body, (ev) => {
-    if (ev.type === 'stage') stage(ev.name)
-    else if (ev.type === 'delta') {
+    if (ev.type === 'delta') {
       draft.value += ev.text
-      // 第一个字到达就切到结果页，与「吃什么呢」走同一个结果界面
-      if (!streaming) {
-        streaming = true
-        loading.value = false
-        setStep('cook', 'result')
-      }
+      streaming = true
     } else if (ev.type === 'error') toast(ev.message || '生成失败，请重试')
   })
-  finish()
   loading.value = false
-  return streamed && streaming
-}
-
-const start = async () => {
-  if (!selected.value.length) {
-    toast('请先在上方选择至少一种食材')
-    return
+  if (!(streamed && streaming)) {
+    setStep('cook', 'main')
+    toast('菜单生成失败，请稍后重试')
   }
-  threadId.value = crypto.randomUUID?.() || String(Date.now())
-  reset()
-  loading.value = true
-  draft.value = ''
-  const ok = await runStream()
-  if (!ok) toast('菜单生成失败，请稍后重试')
-}
-
-// 追问：同一 thread 下继续，后端会带着上一版菜单改，卡片整版重画
-const askMore = async (question) => {
-  if (!question) return
-  reset()
-  loading.value = true
-  draft.value = ''
-  const ok = await runStream(question)
-  if (!ok) toast('追问失败，请稍后重试')
 }
 </script>
 
@@ -150,7 +122,6 @@ const askMore = async (question) => {
           </div>
           <div class="f-footbtns"><button class="btn btn-dark half" @click="closeOverlay('cook')">上一步</button><button class="btn btn-primary half" @click="start">出菜单！</button></div>
           <div class="ticket-bar">饭票：使用1/可用 <b>3</b></div>
-          <div class="f-loading" v-show="loading" v-html="loaderHtml"></div>
         </div>
       </div>
 
@@ -163,7 +134,6 @@ const askMore = async (question) => {
         :meal-type="meal"
         mode="cook"
         @back="setStep('cook', 'main')"
-        @ask="askMore"
       />
 
       <!-- 厨艺等级弹窗 -->

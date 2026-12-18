@@ -10,20 +10,15 @@ from uuid import uuid4
 
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from app.ai.recipe.types import RecipeContext
-from app.common.sse import delta_event, done_event, stage_event
+from app.common.sse import delta_event, done_event
 from app.domain.nutrition import GUIDE, mock_recipes
 from app.llm.chat import get_chat_model
 from app.llm.trace import trace_config
-
-STAGE_NAMES = {
-    "collect": "看看你最近吃了些啥",
-    "assess": "考虑营养需求和口味",
-    "compose": "交给饭搭子，即将呈现",
-}
 
 _HISTORY_LIMIT = 6
 MODE_EAT = "eat"
@@ -142,10 +137,19 @@ async def _compose(state: RecipeState) -> dict[str, Any]:
     else:
         system = _eat_prompt(state["meal_type"], state["people"], state.get("dishes", 3))
     history = state["messages"][:-1][-_HISTORY_LIMIT:]
-    message = await get_chat_model().ainvoke(
+    # custom stream：token 一出就 writer 推到 SSE，不依赖 messages 模式事后汇总
+    writer = get_stream_writer()
+    message = None
+    async for chunk in get_chat_model().astream(
         [SystemMessage(system), *history, HumanMessage(_user_prompt(state))],
         config=trace_config("recipe_compose", feature="recipe", user_id=state.get("user_id")),
-    )
+    ):
+        text = chunk.text
+        if text:
+            writer(text)
+        message = chunk if message is None else message + chunk
+    if message is None:
+        return {"answer": "", "messages": []}
     return {"answer": message.text, "messages": [message]}
 
 
@@ -250,26 +254,11 @@ async def stream_recipes(
         ctx,
     )
     try:
-        composing = False
-        async for stream_mode, payload in recipe_graph.astream(
-            state, stream_mode=["updates", "messages"], config=config
+        async for mode, payload in recipe_graph.astream(
+            state, stream_mode=["custom"], config=config
         ):
-            if stream_mode == "updates":
-                for node in payload:
-                    if node == "assess" and mode == MODE_COOK:
-                        continue
-                    name = STAGE_NAMES.get(node)
-                    if name:
-                        yield stage_event(name)
-            else:
-                chunk, _metadata = payload
-                text = chunk.text
-                if not text:
-                    continue
-                if not composing:
-                    composing = True
-                    yield stage_event("整理和编写")
-                yield delta_event(text)
+            if mode == "custom" and payload:
+                yield delta_event(payload)
     except Exception:  # noqa: BLE001
         yield delta_event(_recipes_to_text(mock_recipes(meal_type), meal_type))
     yield done_event()
