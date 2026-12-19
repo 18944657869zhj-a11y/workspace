@@ -26,5 +26,6 @@ def assistant_chat(
             user_id=user.id,
             message=payload.message.strip(),
             forced_intent=payload.intent,
+            session_id=payload.session_id,
         )
     return success(data)

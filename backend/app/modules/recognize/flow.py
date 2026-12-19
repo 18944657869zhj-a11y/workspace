@@ -1,17 +1,15 @@
-"""recognize_flow：拍照 → 识别食材 → 匹配营养表 → 克重换算 → 结构化结果。"""
+"""recognize：拍照/手填 → 识别食材 → 匹配营养表 → 克重换算 → 结构化结果。"""
 
 from __future__ import annotations
 
 import re
-from functools import partial
 from typing import Any, TypedDict
 
-from langgraph.graph import END, StateGraph
 from pydantic import BaseModel
 
-from app.ai.recognize.vision import RecognizedFood, VisionClient
 from app.domain.models import Ingredient, NutritionFacts
 from app.domain.nutrition import aggregate, balance_score, scale_to_weight
+from app.modules.recognize.vision import RecognizedFood, VisionClient
 
 
 class MatchedItem(BaseModel):
@@ -57,7 +55,7 @@ def _initial_state(image_bytes: bytes, mime_type: str) -> RecognizeState:
     }
 
 
-def _recognize_node(state: RecognizeState, vision: VisionClient) -> RecognizeState:
+def _recognize(state: RecognizeState, vision: VisionClient) -> RecognizeState:
     try:
         recognized = vision.recognize(state["image_bytes"], state["mime_type"])
         return {**state, "recognized": recognized, "error": None if recognized else "未能识别出食物"}
@@ -65,7 +63,7 @@ def _recognize_node(state: RecognizeState, vision: VisionClient) -> RecognizeSta
         return {**state, "recognized": [], "error": f"识别失败：{exc}"}
 
 
-def _split_dish(name: str, repo: IngredientRepository) -> list[Ingredient]:
+def _split_dish(name: str, repo: Any) -> list[Ingredient]:
     """菜名 → 食材：整名匹配失败时，用「食材名/别名是菜名子串」兜底拆分。
 
     ponytail: 纯字符串拆分，只覆盖「番茄炒蛋 → 番茄」这类常见组合；
@@ -80,7 +78,7 @@ def _split_dish(name: str, repo: IngredientRepository) -> list[Ingredient]:
     return hits
 
 
-def _match_node(state: RecognizeState, repo: IngredientRepository) -> RecognizeState:
+def _match(state: RecognizeState, repo: Any) -> RecognizeState:
     matched: list[MatchedItem] = []
     unmatched: list[str] = []
     for food in state["recognized"]:
@@ -127,7 +125,7 @@ def _match_node(state: RecognizeState, repo: IngredientRepository) -> RecognizeS
     return {**state, "matched_items": matched, "unmatched_names": unmatched}
 
 
-def _calc_node(state: RecognizeState) -> RecognizeState:
+def _calc(state: RecognizeState) -> RecognizeState:
     facts: list[NutritionFacts] = []
     items: list[MatchedItem] = []
     for item in state["matched_items"]:
@@ -138,6 +136,12 @@ def _calc_node(state: RecognizeState) -> RecognizeState:
         facts.append(nutrition)
         items.append(item.model_copy(update={"nutrition": nutrition}))
     return {**state, "matched_items": items, "summary": aggregate(facts)}
+
+
+def _run_match_calc(state: RecognizeState, repo: Any) -> RecognizeState:
+    if repo is None:
+        raise ValueError("recognize 需要 ingredient repo（由 RecognizeService 注入）")
+    return _calc(_match(state, repo))
 
 
 def _scores(summary: NutritionFacts, matched_count: int) -> tuple[float, float]:
@@ -161,7 +165,7 @@ def _comment(summary: NutritionFacts, matched_count: int, unmatched: list[str]) 
 
 
 def _to_result(final: RecognizeState, meal_type: str, people_count: int) -> RecognizeResult:
-    """图跑完之后统一的产物组装，拍照与手填共用。"""
+    """拍照与手填共用产物组装。"""
     summary = final["summary"] or NutritionFacts(calories=0)
     matched_count = sum(1 for item in final["matched_items"] if item.ingredient is not None)
     balance, happy = _scores(summary, matched_count)
@@ -175,37 +179,6 @@ def _to_result(final: RecognizeState, meal_type: str, people_count: int) -> Reco
         happiness_index=happy,
         comment=_comment(summary, matched_count, final["unmatched_names"]),
     )
-
-
-def build_recognize_flow(vision: VisionClient | None = None, repo: Any = None):
-    """构建固定流程：识别 → 匹配 → 换算。repo 由 modules 注入。"""
-    if repo is None:
-        raise ValueError("recognize flow 需要 ingredient repo（由 RecognizeService 注入）")
-    vision = vision or VisionClient()
-
-    builder = StateGraph(RecognizeState)
-    builder.add_node("recognize", partial(_recognize_node, vision=vision))
-    builder.add_node("match", partial(_match_node, repo=repo))
-    builder.add_node("calc", _calc_node)
-    builder.set_entry_point("recognize")
-    builder.add_edge("recognize", "match")
-    builder.add_edge("match", "calc")
-    builder.add_edge("calc", END)
-    return builder.compile()
-
-
-def build_manual_flow(repo: Any = None):
-    """无图直接填：跳过识别节点，直接复用匹配 → 换算。"""
-    if repo is None:
-        raise ValueError("manual flow 需要 ingredient repo（由 RecognizeService 注入）")
-
-    builder = StateGraph(RecognizeState)
-    builder.add_node("match", partial(_match_node, repo=repo))
-    builder.add_node("calc", _calc_node)
-    builder.set_entry_point("match")
-    builder.add_edge("match", "calc")
-    builder.add_edge("calc", END)
-    return builder.compile()
 
 
 def _manual_to_foods(items: list[Any]) -> list[RecognizedFood]:
@@ -235,8 +208,7 @@ def analyze_manual(
     """功能入口：手填食物 → 匹配 + 换算 + 汇总，产物与拍照识别完全一致。"""
     state = _initial_state(b"", "image/jpeg")
     state["recognized"] = _manual_to_foods(items)
-    final = build_manual_flow(repo).invoke(state)
-    return _to_result(final, meal_type, people_count)
+    return _to_result(_run_match_calc(state, repo), meal_type, people_count)
 
 
 def recognize_image(
@@ -249,7 +221,8 @@ def recognize_image(
     repo: Any = None,
 ) -> RecognizeResult:
     """功能入口：一张图 → 识别 + 匹配 + 换算 + 汇总。"""
-    final = build_recognize_flow(vision, repo).invoke(_initial_state(image_bytes, mime_type))
+    state = _recognize(_initial_state(image_bytes, mime_type), vision or VisionClient())
+    final = _run_match_calc(state, repo)
     if final["error"] and not final["matched_items"]:
         raise RuntimeError(final["error"])
     return _to_result(final, meal_type, people_count)

@@ -1,4 +1,4 @@
-"""冰箱业务：临期判定、拍照入库、临期预警与清库存菜谱编排。"""
+"""冰箱业务：临期判定、拍照入库、临期预警。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.ai.fridge import recognize_fridge_drafts
+from app.modules.fridge.vision import recognize_fridge_drafts
 from app.modules.fridge.repository import FridgeRepository, to_dict
 from app.modules.fridge.schemas import FridgeItemIn
 
@@ -107,33 +107,3 @@ class FridgeService:
 
     def batch_delete(self, item_ids: list[int], user_id: int | None = None) -> int:
         return self.repo.soft_delete_many(item_ids, user_id=user_id)
-
-    def clear_stock_recipes(self, user_id: int) -> dict[str, Any]:
-        """临期食材名交给统一菜谱入口，不再另写一套 prompt。"""
-        from app.ai.recipe import suggest_recipes_sync
-        from app.modules.kitchen.recipe_context import build_recipe_context
-
-        items = [
-            to_dict(r) for r in self.repo.list_active(user_id=user_id)
-            if getattr(r, "item_type", "ingredient") == "ingredient"
-        ]
-        urgent = [
-            i["name"]
-            for i in items
-            if self.expiry(i["expiry_date"])["state"] in ("expired", "expiring", "soon")
-        ]
-        if not urgent:
-            return {"recipes": [], "tip": "冰箱里暂时没有临期食材，继续保持！", "source": "empty", "text": ""}
-        ingredients = "、".join(urgent)
-        ctx = build_recipe_context(
-            self.repo.session, user_id, meal_type="dinner", ingredients=ingredients
-        )
-        data = suggest_recipes_sync(
-            user_id=user_id,
-            meal_type="dinner",
-            people_count=2,
-            ingredients=ingredients,
-            dishes=2,
-            ctx=ctx,
-        )
-        return {**data, "urgent": urgent}

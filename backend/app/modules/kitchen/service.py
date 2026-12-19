@@ -13,19 +13,23 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.ai.label import run_label_check
-from app.ai.recipe import stream_recipes as ai_stream_recipes
-from app.ai.recipe import suggest_recipes_sync
-from app.ai.recipe.types import RecipeContext
 from app.common.exceptions import AppException
 from app.common.sse import delta_event, result_event, stage_event
 from app.domain.nutrition import GUIDE
 from app.infra.db import session_scope
 from app.llm.json import invoke_json, invoke_vision_json, parse_json, stream_text
 from app.modules.additive import get_default_repo
-from app.modules.kitchen.recipe_context import build_recipe_context, guide_text, recent_item_names
-from app.modules.kitchen.schemas import CookingStepsOut, DishReplaceOut
 from app.modules.fridge.service import FridgeService
+from app.modules.kitchen.label_flow import run_label_check
+from app.modules.kitchen.recipe_flow import (
+    RecipeContext,
+    build_recipe_context,
+    guide_text,
+    recent_item_names,
+    stream_recipes,
+    suggest_recipes_sync,
+)
+from app.modules.kitchen.schemas import CookingStepsOut, DishReplaceOut
 from app.modules.nutrition.service import NutritionService
 
 _BLIND_BOX_POOL = [
@@ -70,11 +74,43 @@ class KitchenService:
         self.session = session
 
     def suggest_recipes(self, meal_type: str, people_count: int, user_id: int) -> dict[str, Any]:
-        """与 SSE 共用 ai/recipe 入口。"""
+        """与 SSE 共用 recipe_flow 入口。"""
         if self.session is None:
             raise AppException("缺少数据库会话", code=50000, status_code=500)
         ctx = build_recipe_context(self.session, user_id, meal_type=meal_type)
         return suggest_recipes_sync(user_id, meal_type, people_count, ctx=ctx)
+
+    def clear_stock_recipes(self, user_id: int) -> dict[str, Any]:
+        """临期食材名交给统一菜谱入口；编排在 kitchen，fridge 只提供库存数据。"""
+        if self.session is None:
+            raise AppException("缺少数据库会话", code=50000, status_code=500)
+        items = FridgeService(self.session).list_with_expiry(user_id=user_id)["items"]
+        urgent = [
+            i["name"]
+            for i in items
+            if i.get("item_type", "ingredient") == "ingredient"
+            and i["state"] in ("expired", "expiring", "soon")
+        ]
+        if not urgent:
+            return {
+                "recipes": [],
+                "tip": "冰箱里暂时没有临期食材，继续保持！",
+                "source": "empty",
+                "text": "",
+            }
+        ingredients = "、".join(urgent)
+        ctx = build_recipe_context(
+            self.session, user_id, meal_type="dinner", ingredients=ingredients
+        )
+        data = suggest_recipes_sync(
+            user_id=user_id,
+            meal_type="dinner",
+            people_count=2,
+            ingredients=ingredients,
+            dishes=2,
+            ctx=ctx,
+        )
+        return {**data, "urgent": urgent}
 
     @staticmethod
     async def stream_recipes(
@@ -88,7 +124,7 @@ class KitchenService:
         mode: str = "eat",
         dishes: int = 3,
     ) -> AsyncIterator[dict[str, Any]]:
-        """SSE 入口：modules 组装上下文，再交给 ai.recipe。"""
+        """SSE 入口：组装上下文后走 recipe_flow。"""
         if mode == "cook":
             ctx = RecipeContext(fridge_text=ingredients or "（用户没指定，按家常菜搭配）")
         else:
@@ -96,7 +132,7 @@ class KitchenService:
                 ctx = build_recipe_context(
                     session, user_id, meal_type=meal_type, ingredients=ingredients
                 )
-        async for event in ai_stream_recipes(
+        async for event in stream_recipes(
             user_id,
             meal_type,
             people_count,

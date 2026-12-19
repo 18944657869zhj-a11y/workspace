@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.ai.recognize import RecognizeResult, analyze_manual, recognize_image
+from app.modules.recognize import RecognizeResult, analyze_manual, recognize_image
 from app.modules.ingredient.repository import get_default_repo
 from app.modules.recognize.schemas import ManualFoodItem
 

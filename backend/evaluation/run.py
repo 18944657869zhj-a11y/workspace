@@ -11,7 +11,7 @@ import argparse
 import json
 from pathlib import Path
 
-from app.ai.assistant.intent import resolve_intent
+from app.agents.intent import resolve_intent
 
 DATA = Path(__file__).resolve().parent / "datasets"
 

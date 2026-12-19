@@ -16,9 +16,7 @@ from app.common.exceptions import AppException
 from app.common.response import failure
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
-from app.ai.recipe import init_recipe_graph
 from app.infra.cache import redis_ready
-from app.infra.checkpointer import checkpointer_lifespan
 from app.infra.db import init_db, session_scope
 from app.modules.assistant.router import router as assistant_router
 from app.modules.auth.router import router as auth_router
@@ -45,10 +43,8 @@ async def lifespan(_: FastAPI):
     """启动时建表（幂等）。数据库不可用则启动失败，避免带病运行。"""
     logger.info("应用启动中：%s", settings.app_name)
     init_db()
-    async with checkpointer_lifespan() as saver:
-        init_recipe_graph(saver)
-        logger.info("数据库与对话检查点就绪，服务可接收请求")
-        yield
+    logger.info("数据库就绪，服务可接收请求")
+    yield
     logger.info("应用已关闭")
 
 

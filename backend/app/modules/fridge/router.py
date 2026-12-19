@@ -13,6 +13,7 @@ from app.infra.tables import User as UserRow
 from app.modules.auth.security import get_current_user
 from app.modules.fridge.schemas import FridgeBatchDeleteIn, FridgeBatchIn, FridgeItemIn
 from app.modules.fridge.service import FridgeService
+from app.modules.kitchen.service import KitchenService
 
 router = APIRouter(tags=["冰箱"])
 
@@ -98,5 +99,5 @@ def fridge_delete(
 def fridge_clear_stock(user: UserRow = Depends(get_current_user)) -> dict[str, Any]:
     enforce_llm_rate_limit(user.id, "recipes")
     with session_scope() as session:
-        data = FridgeService(session).clear_stock_recipes(user_id=user.id)
+        data = KitchenService(session).clear_stock_recipes(user_id=user.id)
     return success(data)
