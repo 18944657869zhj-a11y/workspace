@@ -23,11 +23,18 @@ from langgraph.types import Command
 
 from app.agents.fridge_status import init_fridge_agent
 from app.agents.guide import init_guide_agent
-from app.agents.intent import INTENTS, Intent, resolve_intent
+from app.agents.intent import INTENTS, Intent, resolve_intent, rule_route
 from app.agents.query_flow import LOAD_INTENTS, make_load_node
 from app.agents.specialist import init_specialist_agent
 from app.agents.state import AssistantState
-from app.agents.write_flow import classify_write, is_write_turn, run_write
+from app.agents.write_flow import (
+    classify_write,
+    clear_write_draft,
+    is_query_turn,
+    is_write_turn,
+    last_write_draft,
+    run_write,
+)
 from app.llm.trace import trace_config
 
 _REFUSE_TEXT = (
@@ -41,8 +48,10 @@ _LABEL_TEXT = (
 _PROMPTS = {
     "meals": (
         "你是膳识家记餐助手。系统消息里的当前真实数据是唯一依据。"
-        "你只做查询和说明。"
-        "热量不能自己编。若菜品可能撞上过敏原或忌口，要明确告诉用户。"
+        "查询时根据这些数据说明已记录的餐食，不要编造摄入数字。"
+        "用户要记餐、复刻或删除时，不要说只能查询，也不要声称已经记好；"
+        "写入由确认卡完成，确认前不会入库。克重不知道时也走确认卡，不要在对话里自行估算营养。"
+        "若菜品可能撞上过敏原或忌口，要明确告诉用户。"
     ),
     "nutrition": (
         "你是膳识家营养助手。系统消息里的当前真实数据是唯一依据。"
@@ -87,10 +96,22 @@ def _query_goto(intent: str) -> str:
     return f"load_{intent}" if intent in LOAD_INTENTS else intent
 
 
-async def _should_write(intent: str, last: str, recent: str, user_id: int) -> bool:
+async def _should_write(
+    intent: str,
+    last: str,
+    recent: str,
+    user_id: int,
+    session_id: str = "",
+) -> bool:
     if is_write_turn(intent, last):
         return True
-    decided = await classify_write(intent, recent or last, user_id, cache_text=last)
+    if is_query_turn(last):
+        if session_id:
+            clear_write_draft(user_id, session_id)
+        return False
+    if intent == "meals" and last_write_draft(user_id, session_id):
+        return True
+    decided = await classify_write(intent, last, user_id, cache_text=last)
     return bool(decided.get("write"))
 
 
@@ -103,7 +124,16 @@ async def _route_node(state: AssistantState) -> Command[str]:
         previous_workflow=str(previous) if previous else "",
     )
     recent = _recent_user_text(list(state.get("messages") or [])) or text
-    write = await _should_write(intent, text, recent, int(state.get("user_id") or 0))
+    user_id = int(state.get("user_id") or 0)
+    session_id = str(state.get("session_id") or "")
+    draft = last_write_draft(user_id, session_id)
+    ruled = rule_route(text, str(previous) if previous else "")
+    if draft and ruled and ruled != "meals":
+        clear_write_draft(user_id, session_id)
+        draft = None
+    if draft and not is_query_turn(text) and (intent == "meals" or ruled is None):
+        intent = "meals"
+    write = await _should_write(intent, text, recent, user_id, session_id)
     return Command(
         update={
             "previous_workflow": previous or "",
@@ -317,12 +347,13 @@ async def should_hide_write_stream(
     forced_intent: str | None = None,
     previous_workflow: str = "",
     active_workflow: str = "",
+    session_id: str = "",
 ) -> bool:
     text = _last_packed_user(packed_messages)
     previous = active_workflow or previous_workflow or ""
     intent = resolve_intent(text, forced=forced_intent, previous_workflow=previous)
     recent = _recent_packed_user(packed_messages) or text
-    return await _should_write(intent, text, recent, user_id)
+    return await _should_write(intent, text, recent, user_id, session_id)
 
 
 def _result_payload(result: dict[str, Any], previous_workflow: str) -> dict[str, Any]:
@@ -465,6 +496,7 @@ async def stream_assistant(
         forced_intent=forced_intent,
         previous_workflow=previous_workflow,
         active_workflow=active_workflow,
+        session_id=session_id,
     )
     final: dict[str, Any] = {}
     streamed = False

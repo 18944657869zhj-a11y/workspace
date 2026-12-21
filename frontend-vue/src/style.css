@@ -649,8 +649,25 @@ body {
 .asst-md pre { overflow-x: auto; background: #f4f4f0; padding: 8px; border-radius: 8px; }
 .asst-md table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: 13px; }
 .asst-md th, .asst-md td { border: 1px solid #ddd; padding: 5px 6px; white-space: nowrap; word-break: keep-all; }
-.asst-mermaid { overflow-x: auto; margin: 8px 0; }
+.asst-mermaid { overflow-x: auto; margin: 8px 0; cursor: zoom-in; }
 .asst-mermaid svg { max-width: 100%; height: auto; font-family: "Microsoft YaHei","PingFang SC",sans-serif; }
+.asst-mermaid-zoom {
+  position: fixed; inset: 0; z-index: 420; background: rgba(0,0,0,.72);
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.asst-mermaid-zoom-close {
+  position: absolute; top: 16px; right: 16px; width: 36px; height: 36px;
+  border: none; border-radius: 50%; background: #fff; color: var(--text);
+  font-size: 22px; line-height: 1; cursor: pointer;
+}
+.asst-mermaid-zoom-body {
+  background: #fff; border-radius: 12px; padding: 20px 24px;
+  max-width: min(96vw, 1400px); max-height: 90vh; overflow: auto;
+}
+.asst-mermaid-zoom-body svg {
+  display: block; max-width: none !important; height: auto !important;
+  font-family: "Microsoft YaHei","PingFang SC",sans-serif;
+}
 .asst-typing { color: var(--text-2); font-size: 13px; }
 .asst-presets { display: flex; flex-wrap: wrap; gap: 8px; }
 .asst-presets .f-chip, .asst-preset {

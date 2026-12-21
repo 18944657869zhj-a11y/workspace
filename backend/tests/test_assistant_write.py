@@ -15,6 +15,9 @@ from app.agents.write_flow import (
     decide_cache_key,
     fridge_add_name,
     fridge_quantity,
+    fill_meal_weights,
+    foods_from_meal_text,
+    is_query_turn,
     is_write_turn,
     match_fridge_item,
     match_meal,
@@ -47,10 +50,19 @@ def test_write_turn_separates_query_and_write() -> None:
     assert is_write_turn("fridge_status", "帮我把这个物品加进去")
     assert not is_write_turn("fridge_status", "冰箱里有什么临期的")
     assert not is_write_turn("fridge_status", "冰箱里有牛奶吗")
+    assert is_query_turn("冰箱里有什么临期的？")
+    assert is_query_turn("冰箱里有牛奶吗")
+    assert not is_query_turn("加个鸡蛋吧")
+    assert not is_query_turn("买了盒牛奶放到冰箱")
     assert is_write_turn("meals", "记午餐 番茄炒蛋 200克")
+    assert is_write_turn("meals", "帮我记录一下早餐")
+    assert is_write_turn("meals", "早餐吃了一个包子，两个鸡蛋")
     assert is_write_turn("meals", "删除昨天的午餐")
     assert is_write_turn("meals", "复刻昨天的午餐")
     assert not is_write_turn("meals", "今天吃了多少")
+    assert is_write_turn("meals", "我没看到你记录了呀")
+    assert is_query_turn("今天吃了多少")
+    assert not is_query_turn("我不知道多少克")
     assert is_write_turn("profile", "把体重改成61")
     assert not is_write_turn("profile", "我的体重是多少")
     assert is_write_turn("meal_plan", "帮我生成今天的膳食方案")
@@ -239,6 +251,35 @@ def test_reject_does_not_delete_meal(monkeypatch) -> None:
         )
         assert "已取消" in out["messages"][0].content
         assert db.get(Meal, meal.id).is_deleted is False
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_meal_foods_use_catalog_portion_and_keep_followup() -> None:
+    foods = foods_from_meal_text("帮我记录一下早餐\n早餐吃了一个包子，两个鸡蛋\n肉包")
+    assert {item["name"] for item in foods} == {"肉包", "鸡蛋"}
+    filled = fill_meal_weights(foods)
+    egg = next(item for item in filled if item["name"] == "鸡蛋")
+    assert egg["weight_g"] == 100
+    engine, db = _db()
+    try:
+        user = User(username="write_meal_log", password_hash="x")
+        db.add(user)
+        db.flush()
+        prepared = asyncio.run(
+            prepare_write(
+                intent="meals",
+                text="帮我记录一下早餐\n早餐吃了一个包子，两个鸡蛋",
+                tools=build_assistant_tools(db, user.id),
+                user_id=user.id,
+            )
+        )
+        assert prepared["name"] == "log_meal"
+        assert prepared["args"]["meal_type"] == "breakfast"
+        names = [item["name"] for item in prepared["args"]["foods"]]
+        assert names == ["包子", "鸡蛋"]
+        assert all(item["weight_g"] > 0 for item in prepared["args"]["foods"])
     finally:
         db.close()
         engine.dispose()

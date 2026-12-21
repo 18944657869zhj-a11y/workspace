@@ -49,8 +49,13 @@ _GENERIC_ADD_NAMES = frozenset(
 )
 _MEAL_DELETE = re.compile(r"(删除|删掉|删了|去掉)")
 _MEAL_LOG = re.compile(
-    r"(记一餐|记午餐|记早餐|记晚餐|记下午餐|记录|(午餐|早餐|晚餐|加餐).{0,8}(克|g))"
+    r"(记一餐|记午餐|记早餐|记晚餐|记下午餐|帮我记录|记录一下|记录这顿|记录早餐|记录午餐|记录晚餐|"
+    r"(午餐|早餐|晚餐|加餐).{0,8}(克|g)|"
+    r"(早餐|午餐|晚餐|早饭|午饭|晚饭|加餐).{0,6}吃了)"
 )
+_MEAL_NOT_LOG = re.compile(r"(没看到|没有记|没记上|没记录|没有记录|记录了呀|记录了吗|记录成功了吗)")
+_MEAL_SKIP = re.compile(r"^(可以|好的|是的|确认|确定|行|不知道|不清楚)")
+_COUNT_WORD = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 _PROFILE_WRITE = re.compile(r"(改成|改为|修改|更新|改档案|加上|去掉|添加|删除|过敏|忌口|口味)")
 _PLAN_WRITE = re.compile(r"(生成|保存|换一餐|换掉)")
 _NUTRITION_WRITE = re.compile(r"保存.{0,8}(周报|营养周报)|(周报|营养周报).{0,6}保存")
@@ -121,7 +126,7 @@ def write_action(intent: str, text: str) -> str:
             return "delete_meal"
         if "复刻" in blob:
             return "clone_meal"
-        if _MEAL_LOG.search(blob):
+        if _MEAL_LOG.search(blob) or _MEAL_NOT_LOG.search(blob):
             return "log_meal"
         return ""
     if intent == "profile":
@@ -143,6 +148,20 @@ def is_write_turn(intent: str, text: str) -> bool:
     return bool(write_action(intent, text))
 
 
+_QUERY_TURN = re.compile(r"(有什么|有哪些|有没有|怎么样|多少|临期|快坏了|吗\s*[？?]?$)")
+
+
+def is_query_turn(text: str) -> bool:
+    """本轮是在问情况，不能因为上一句要改数据就弹出确认卡。"""
+    blob = (text or "").strip()
+    if re.search(r"(不知道|不清楚|不记得).{0,8}(多少|克|重量|多重)", blob):
+        return False
+    return bool(blob) and bool(_QUERY_TURN.search(blob)) and not re.search(
+        r"(加一份|加一个|加个|加份|加点|添加|加上|放进|加进|删除|删掉|删了|改成|改为|保存)",
+        blob,
+    )
+
+
 _WRITE_FLOWS = frozenset({"fridge_status", "meals", "profile", "meal_plan", "nutrition"})
 _WRITE_ACTIONS = frozenset(WRITE_TOOLS)
 
@@ -153,7 +172,7 @@ def decide_cache_key(user_id: int, text: str) -> str:
 
 def _classify_prompt() -> str:
     return (
-            "只判断本轮用户是否要求修改膳识家数据。上文只用来补全本轮省略的名称。"
+            "只判断本轮这一句是否要求修改膳识家数据，不要参考更早的对话。"
             "只查询、询问有没有、看趋势或周报时 write=false，action 留空。"
         "用户要添加、删除、修改、记餐、复刻、生成或保存时 write=true。"
         "action 只能是 add_fridge_item/update_fridge_item/delete_fridge_item/"
@@ -275,6 +294,24 @@ def fridge_add_name(text: str) -> str:
 
 def write_cache_key(user_id: int, session_id: str) -> str:
     return f"asst_write_pending:{user_id}:{session_id or user_id}"
+
+
+def write_draft_key(user_id: int, session_id: str) -> str:
+    return f"asst_write_draft:{int(user_id)}:{session_id or user_id}"
+
+
+def remember_write_draft(user_id: int, session_id: str, draft: dict[str, Any]) -> None:
+    if isinstance(draft, dict) and draft.get("action"):
+        cache_set(write_draft_key(user_id, session_id), draft, ttl_sec=3600)
+
+
+def last_write_draft(user_id: int, session_id: str) -> dict[str, Any] | None:
+    data = cache_get(write_draft_key(user_id, session_id))
+    return data if isinstance(data, dict) and data.get("action") else None
+
+
+def clear_write_draft(user_id: int, session_id: str) -> None:
+    cache_delete(write_draft_key(user_id, session_id))
 
 
 def last_plan_draft(user_id: int) -> dict[str, Any] | None:
@@ -426,6 +463,70 @@ def _foods_from_text(text: str) -> list[dict[str, Any]]:
     return foods
 
 
+def _count_of(raw: str) -> int:
+    if not raw:
+        return 1
+    if raw.isdigit():
+        return max(1, int(raw))
+    return _COUNT_WORD.get(raw, 1)
+
+
+def foods_from_meal_text(text: str) -> list[dict[str, Any]]:
+    """从记餐多轮话里取出菜名和份数；克重留给后面按食材库份重补。"""
+    weighted = _foods_from_text(text)
+    if weighted:
+        return weighted
+    foods: list[dict[str, Any]] = []
+    for raw_line in (text or "").splitlines() or [text or ""]:
+        line = raw_line.strip()
+        if not line or _MEAL_SKIP.search(line) or _MEAL_NOT_LOG.search(line):
+            continue
+        if re.search(r"(不知道|不清楚).{0,8}(多少|克)", line):
+            continue
+        line = re.sub(r"^(帮我)?(记录一下|记录)?", "", line)
+        line = re.sub(r"^(早餐|午餐|晚餐|早饭|午饭|晚饭|加餐)", "", line)
+        line = re.sub(r"^(吃了|吃的是|吃过)", "", line).strip(" ，,的")
+        parsed: list[dict[str, Any]] = []
+        for part in re.split(r"[，,、和与]", line):
+            piece = part.strip(" 。.!！")
+            found = re.fullmatch(
+                r"(?:(\d+)|([一两二三四五六七八九十]))?\s*(?:个|只|份|碗|杯)?\s*([\u4e00-\u9fff]{1,12})",
+                piece,
+            )
+            if not found:
+                continue
+            name = found.group(3)
+            if name in {"早餐", "午餐", "晚餐", "克重", "什么", "包子馅"}:
+                continue
+            parsed.append({"name": name, "count": _count_of(found.group(1) or found.group(2) or ""), "weight_g": 0})
+        if len(parsed) == 1 and parsed[0]["name"].endswith("包"):
+            foods = [item for item in foods if not str(item.get("name") or "").endswith(("包", "包子")) and item.get("name") != "包子"]
+        for item in parsed:
+            foods = [old for old in foods if old.get("name") != item["name"]]
+            foods.append(item)
+    return foods
+
+
+def fill_meal_weights(foods: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    filled = []
+    repo = get_default_repo()
+    for item in foods:
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            weight = float(item.get("weight_g") or 0)
+        except (TypeError, ValueError):
+            weight = 0
+        if weight <= 0:
+            hit = repo.find_by_name(name)
+            # shortcut: 库里没有的食物先按 100g 一份，确认卡上可改克重
+            unit = float(hit.unit_weight_g) if hit is not None else 100.0
+            weight = unit * max(1, int(item.get("count") or 1))
+        filled.append({"name": name, "weight_g": weight})
+    return filled
+
+
 def rule_extract(intent: str, text: str) -> dict[str, Any]:
     data = WriteExtract().model_dump()
     blob = text or ""
@@ -449,7 +550,7 @@ def rule_extract(intent: str, text: str) -> dict[str, Any]:
     elif intent == "meals":
         data["meal_type"] = _parse_meal_type(blob)
         data["meal_date"] = _parse_day(blob)
-        data["foods"] = _foods_from_text(blob)
+        data["foods"] = foods_from_meal_text(blob)
         if action == "log_meal" and not data["meal_type"]:
             data["meal_type"] = "lunch"
     elif intent == "profile" and action:
@@ -607,8 +708,9 @@ async def prepare_write(
 ) -> dict[str, Any]:
     named = _tools(tools)
     extracted = rule_extract(intent, text)
-    if not extracted.get("action"):
-        extracted = _merge_extract(extracted, cached_write_decision(user_id, cache_text or text))
+    current = cache_text or text
+    if not extracted.get("action") and not is_query_turn(current):
+        extracted = _merge_extract(extracted, cached_write_decision(user_id, current))
     catalog = ""
     fridge_items: list[dict[str, Any]] = []
     meals: list[dict[str, Any]] = []
@@ -697,11 +799,16 @@ async def prepare_write(
             except (TypeError, ValueError):
                 weight = 0
             if name:
-                foods.append({"name": name, "weight_g": weight})
+                foods.append({"name": name, "weight_g": weight, "count": item.get("count") or 1})
+        foods = fill_meal_weights(foods or foods_from_meal_text(text))
         if not foods:
-            return _ask("请告诉我这餐吃了什么，以及每道菜的克重。")
-        if any(item["weight_g"] <= 0 for item in foods):
-            return _ask("请补充每道菜的克重后再记餐。")
+            asked = _ask("请告诉我这餐吃了什么。克重不知道也可以，确认卡上会按常见份量先填。")
+            asked["draft"] = {
+                "action": "log_meal",
+                "meal_type": extracted.get("meal_type") if extracted.get("meal_type") in _MEAL_EN else "",
+                "foods": [],
+            }
+            return asked
         meal_type = extracted.get("meal_type") if extracted.get("meal_type") in _MEAL_EN else "lunch"
         return _card("log_meal", {"foods": foods, "meal_type": meal_type})
 
@@ -845,7 +952,10 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
     # 本轮已带食材名时只用本轮，避免上一句「添加食材吗」污染抽取；跟进句缺名字再看近几轮。
     recent = _recent_user_text(messages) or current
     follow_up = bool(re.search(r"(这个|那个|它|刚才)", current)) and not fridge_add_name(current)
-    if follow_up or (
+    meal_follow = intent == "meals" and (
+        bool(last_write_draft(user_id, session_id)) or bool(_MEAL_NOT_LOG.search(current))
+    )
+    if follow_up or meal_follow or (
         write_action(intent, current) == "add_fridge_item" and not fridge_add_name(current)
     ):
         text = recent
@@ -858,10 +968,12 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
             intent=intent, text=text, tools=tools, user_id=user_id, cache_text=current
         )
         if prepared.get("ask"):
+            remember_write_draft(user_id, session_id, prepared.get("draft") or {"action": "log_meal"})
             return {
                 "messages": [AIMessage(content=str(prepared["ask"]))],
                 "write_handled": True,
             }
+        clear_write_draft(user_id, session_id)
         prepared = {**prepared, "user_text": current}
         # interrupt 续跑会重进本节点；缓存确认卡参数，避免方案预览被重新生成。
         cache_set(key, prepared, ttl_sec=3600)

@@ -58,6 +58,7 @@ _FRIDGE = re.compile(
 )
 _MEALS = re.compile(
     r"(记一餐|记午餐|记早餐|记晚餐|记下午餐|今天吃了|三餐记录|复刻|删掉这餐|删除这餐|删除一餐|饮食记录|"
+    r"帮我记录|记录一下|(早餐|午餐|晚餐|早饭|午饭|晚饭).{0,6}吃了|"
     r"(删除|删掉|删了|去掉).{0,8}(午餐|早餐|晚餐|加餐|这餐|那餐)|"
     r"(午餐|早餐|晚餐|加餐).{0,6}(删除|删掉|删了|去掉|复刻))"
 )
@@ -109,7 +110,7 @@ def llm_route(message: str, previous_workflow: str = "") -> Intent:
     try:
         data = invoke_json(
             "你是膳识家健康助手的意图分类器。"
-            "guide=膳食指南/营养知识；fridge_status=冰箱库存；meals=记餐与饮食记录；"
+            "guide=膳食指南/营养知识；fridge_status=冰箱库存查询、添加、修改、删除；meals=记餐与饮食记录；"
             "nutrition=今日营养与周记周报；profile=健康档案；meal_plan=膳食方案；"
             "kitchen=吃什么/烹饪/盲盒；shiyun=食韵；label=配料表但不要识图；"
             "chitchat=寒暄闲聊；refuse_or_handoff=求医嘱、诊断、开药。"
@@ -133,4 +134,9 @@ def resolve_intent(
 ) -> Intent:
     if forced and forced in INTENTS:
         return forced  # type: ignore[return-value]
-    return rule_route(message, previous_workflow or "") or llm_route(message, previous_workflow or "")
+    previous = previous_workflow or ""
+    intent = rule_route(message, previous) or llm_route(message, previous)
+    # 记餐进行中的口误不能被模型判成求医，除非本句真有医疗词。
+    if intent == "refuse_or_handoff" and previous in _WRITE_FLOWS and not _MEDICAL.search(message or ""):
+        return previous  # type: ignore[return-value]
+    return intent

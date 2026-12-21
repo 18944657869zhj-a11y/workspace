@@ -383,6 +383,7 @@ const refreshMealPreview = async (index) => {
       })),
       calories: data.summary?.calories || 0,
       warnings: req.nutrition_preview?.warnings || [],
+      unmatched: data.unmatched_names || [],
     }
   } catch {
     /* 预览失败时仍保留上次服务端热量 */
@@ -547,6 +548,7 @@ const mealTitle = (meal) => {
                 <p v-if="req.nutrition_preview" class="muted">
                   服务端换算约 {{ Math.round(req.nutrition_preview.calories || 0) }} kcal
                   <span v-if="req.nutrition_preview.warnings?.length"> · 注意可能含 {{ req.nutrition_preview.warnings.join('、') }}</span>
+                  <span v-if="req.nutrition_preview.unmatched?.length"> · {{ req.nutrition_preview.unmatched.join('、') }} 暂无营养数据，未计入热量</span>
                 </p>
               </template>
 

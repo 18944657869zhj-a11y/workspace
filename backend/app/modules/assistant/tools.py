@@ -68,6 +68,7 @@ def preview_log_meal(
         ],
         "calories": getattr(result.summary, "calories", 0) or 0,
         "warnings": hits,
+        "unmatched": list(result.unmatched_names or []),
     }
 
 
