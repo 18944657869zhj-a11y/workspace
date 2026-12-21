@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.agents.orchestrator import _last_ai_text, _select_tools, _sources_from_tools
+from langchain_core.messages import AIMessageChunk
+
+from app.agents.orchestrator import _last_ai_text, _sources_from_tools, visible_stream_text
 
 
 def test_last_ai_text_skips_tool_call_message() -> None:
@@ -19,13 +21,16 @@ def test_last_ai_text_skips_tool_call_message() -> None:
     assert meta == {}
 
 
-def test_select_tools_by_name() -> None:
-    class _T:
-        def __init__(self, name: str) -> None:
-            self.name = name
-
-    tools = [_T("ask_guide"), _T("fridge_alerts")]
-    assert [t.name for t in _select_tools(tools, ("ask_guide",))] == ["ask_guide"]
+def test_visible_stream_text_skips_tools() -> None:
+    assert visible_stream_text(AIMessage(content="少盐")) == "少盐"
+    assert visible_stream_text(AIMessageChunk(content="建议")) == "建议"
+    assert visible_stream_text(ToolMessage(content="{}", tool_call_id="1")) == ""
+    assert (
+        visible_stream_text(
+            AIMessage(content="", tool_calls=[{"name": "ask_guide", "args": {}, "id": "1"}])
+        )
+        == ""
+    )
 
 
 def test_build_graph_adds_create_agent_as_nodes() -> None:
@@ -35,9 +40,23 @@ def test_build_graph_adds_create_agent_as_nodes() -> None:
     from app.modules.assistant.tools import build_assistant_tools
 
     g = build_assistant_graph(build_assistant_tools(Mock(), user_id=1))
-    # 编译图含 route + 三个专科分支
     nodes = set(g.get_graph().nodes)
-    assert "route" in nodes
-    assert "guide" in nodes
-    assert "fridge_status" in nodes
-    assert "refuse_or_handoff" in nodes
+    for name in (
+        "route",
+        "guide",
+        "fridge_status",
+        "meals",
+        "nutrition",
+        "profile",
+        "meal_plan",
+        "kitchen",
+        "shiyun",
+        "label",
+        "chitchat",
+        "refuse_or_handoff",
+        "write",
+        "load_fridge_status",
+        "load_nutrition",
+        "load_guide",
+    ):
+        assert name in nodes

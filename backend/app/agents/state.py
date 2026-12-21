@@ -14,4 +14,6 @@ class AssistantState(AgentState):
     active_workflow: NotRequired[str]
     previous_workflow: NotRequired[str]
     user_id: NotRequired[int]
+    session_id: NotRequired[str]
     forced_intent: NotRequired[str | None]
+    write_handled: NotRequired[bool]

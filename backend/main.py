@@ -17,6 +17,7 @@ from app.common.response import failure
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.infra.cache import redis_ready
+from app.infra.checkpointer import checkpointer_lifespan
 from app.infra.db import init_db, session_scope
 from app.modules.assistant.router import router as assistant_router
 from app.modules.auth.router import router as auth_router
@@ -28,6 +29,7 @@ from app.modules.meals.router import router as meals_router
 from app.modules.nutrition.router import router as nutrition_router
 from app.modules.profile.router import router as profile_router
 from app.modules.recognize.router import router as recognize_router
+from app.modules.shiyun.router import router as shiyun_router
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -39,12 +41,14 @@ logger = get_logger("main")
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
     """启动时建表（幂等）。数据库不可用则启动失败，避免带病运行。"""
     logger.info("应用启动中：%s", settings.app_name)
     init_db()
     logger.info("数据库就绪，服务可接收请求")
-    yield
+    async with checkpointer_lifespan() as saver:
+        app.state.checkpointer = saver
+        yield
     logger.info("应用已关闭")
 
 
@@ -68,6 +72,7 @@ for _router in (
     fridge_router,
     kitchen_router,
     knowledge_router,
+    shiyun_router,
     assistant_router,
 ):
     app.include_router(_router)

@@ -23,6 +23,7 @@ LEAVES = frozenset(
         "recognize",
         "auth",
         "knowledge",
+        "shiyun",
     }
 )
 

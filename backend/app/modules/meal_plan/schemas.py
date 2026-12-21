@@ -16,6 +16,25 @@ class MealReplaceIn(BaseModel):
     reason: str = Field(default="换个口味", max_length=100)
 
 
+class MealPlanSaveIn(BaseModel):
+    plan_type: Literal["day", "week"] = "day"
+    start_date: str | None = None
+    goal: str | None = None
+    target: dict = Field(default_factory=dict)
+    summary_text: str = ""
+    days: list[dict] = Field(default_factory=list)
+
+
+class MealPlanApplyReplaceIn(BaseModel):
+    dish_name: str = Field(min_length=1, max_length=100)
+    ingredients: list[str] = Field(default_factory=list)
+    calories: float = 0
+    protein_g: float = 0
+    fat_g: float = 0
+    carbs_g: float = 0
+    tip: str = ""
+
+
 class PlanMealOut(BaseModel):
     meal_type: Literal["breakfast", "lunch", "dinner"] | str = "lunch"
     dish_name: str = ""

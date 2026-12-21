@@ -138,3 +138,33 @@ class ProfileService:
 
         cache_delete(_cache_key(user_id))
         return self.get_profile(user_id)
+
+    def patch_profile(self, user_id: int, patch: dict[str, Any]) -> dict[str, Any]:
+        """先读当前档案再合并，避免漏字段被默认值覆盖。"""
+        current = self.get_profile(user_id)
+        merged = {
+            "nickname": current.get("nickname"),
+            "gender": current.get("gender") or "female",
+            "age": current.get("age") or 28,
+            "height_cm": current.get("height_cm") or 165.0,
+            "weight_kg": current.get("weight_kg") or 58.0,
+            "activity_level": current.get("activity_level") or "light",
+            "goal": current.get("goal") or "balanced",
+            "allergens": list(current.get("allergens") or []),
+            "avoid_foods": list(current.get("avoid_foods") or []),
+            "preferences": list(current.get("preferences") or []),
+        }
+        for key in ("nickname", "gender", "age", "height_cm", "weight_kg", "activity_level", "goal"):
+            if patch.get(key) not in (None, ""):
+                merged[key] = patch[key]
+        for field in ("allergens", "avoid_foods", "preferences"):
+            if patch.get(field) is not None:
+                merged[field] = [str(x).strip() for x in patch[field] if str(x).strip()]
+            for item in patch.get(f"{field}_add") or []:
+                token = str(item).strip()
+                if token and token not in merged[field]:
+                    merged[field].append(token)
+            remove = {str(x).strip() for x in (patch.get(f"{field}_remove") or []) if str(x).strip()}
+            if remove:
+                merged[field] = [x for x in merged[field] if x not in remove]
+        return self.update_profile(user_id, ProfileUpdateIn(**merged))

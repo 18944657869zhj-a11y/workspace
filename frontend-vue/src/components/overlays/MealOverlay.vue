@@ -11,7 +11,7 @@ const result = ref(null)
 const uploadedFiles = ref([])
 const previewUrls = ref([])
 const submitLabel = ref('复制相同一餐')
-// 餐次：默认按当前时间推断，用户可改
+// 餐次：从日记点进来就锁定那一餐
 const mealType = ref(guessMealType())
 const peopleCount = ref(1)
 const today = localDate()
@@ -56,7 +56,7 @@ watch(
       uploadedFiles.value = []
       previewUrls.value = []
       submitLabel.value = '复制相同一餐'
-      mealType.value = guessMealType()
+      mealType.value = store.steps.meal || guessMealType()
       peopleCount.value = 1
       manualFoods.value = []
       manualMode.value = false
@@ -165,13 +165,7 @@ const save = async () => {
         <div class="mi-pickers" style="margin-bottom: 12px">
           <div class="mi-picker">
             <span>🍽</span>
-            <select v-model="mealType">
-              <option value="breakfast">早餐</option>
-              <option value="lunch">午餐</option>
-              <option value="dinner">晚餐</option>
-              <option value="snack">其他</option>
-            </select>
-            <i>▾</i>
+            <b>{{ MEAL_LABEL[mealType] }}</b>
           </div>
         </div>
         <label class="upload-box">
@@ -198,13 +192,7 @@ const save = async () => {
           <div class="mi-pickers">
             <div class="mi-picker">
               <span>🍽</span>
-              <select v-model="mealType">
-                <option value="breakfast">早餐</option>
-                <option value="lunch">午餐</option>
-                <option value="dinner">晚餐</option>
-                <option value="snack">其他</option>
-              </select>
-              <i>▾</i>
+              <b>{{ MEAL_LABEL[mealType] }}</b>
             </div>
             <div class="mi-picker"><span>📅</span><b>{{ today }}</b></div>
             <div class="mi-picker">

@@ -1,121 +1,474 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { store, closeOverlay } from '../../store'
-import { askAssistant } from '../../api'
+import { store, closeOverlay, MEAL_LABEL } from '../../store'
+import {
+  analyzeManual,
+  createAssistantSession,
+  deleteAssistantSession,
+  listAssistantSessions,
+  loadAssistantHistory,
+  loadAssistantPending,
+  loadFridge,
+  loadHome,
+  loadLatestPlan,
+  loadProfile,
+  resumeAssistant,
+  streamAssistant,
+} from '../../api'
+import { INGREDIENT_CATEGORIES, normalizeCategory } from '../../fridge-utils'
 import { toast } from '../../ui'
+import AssistantMarkdown from './AssistantMarkdown.vue'
 
-// 技能栏可强制指定 intent；默认走统一对话由后端路由
-const SKILLS = [
+const PLACEHOLDER = '比如：每天吃多少盐？冰箱有什么快过期？'
+const PRESETS = ['每天吃多少盐合适？', '冰箱里有什么临期的？', '孩子早餐怎么搭配？']
+const WELCOME = { role: 'bot', text: '你好，我是青小橙。想了解什么，直接问我就行。' }
+const ACTION_LABEL = {
+  patch_profile: '修改健康档案',
+  add_fridge_item: '向冰箱添加食材',
+  update_fridge_item: '更新冰箱食材',
+  delete_fridge_item: '删除冰箱食材',
+  log_meal: '记录一餐',
+  clone_meal: '复刻一餐',
+  delete_meal: '删除一餐',
+  save_meal_plan: '保存膳食方案',
+  apply_replace_plan_item: '替换方案中的一餐',
+  save_weekly_report: '保存营养周报',
+}
+const PROFILE_FIELDS = [
+  { key: 'nickname', label: '昵称' },
+  { key: 'gender', label: '性别', type: 'select', options: [{ v: 'female', t: '女' }, { v: 'male', t: '男' }] },
+  { key: 'age', label: '年龄', type: 'number' },
+  { key: 'height_cm', label: '身高(cm)', type: 'number' },
+  { key: 'weight_kg', label: '体重(kg)', type: 'number' },
   {
-    key: 'auto',
-    icon: '💬',
-    name: '智能对话',
-    hint: '膳食指南、冰箱临期、能不能问医生——直接说就行',
-    placeholder: '比如：每天吃多少盐？冰箱有什么快过期？',
-    presets: ['每天吃多少盐合适？', '冰箱里有什么临期的？', '孩子早餐怎么搭配？'],
-    intent: null,
+    key: 'activity_level',
+    label: '活动强度',
+    type: 'select',
+    options: [
+      { v: 'sedentary', t: '久坐少动' },
+      { v: 'light', t: '轻度活动' },
+      { v: 'moderate', t: '中度活动' },
+      { v: 'active', t: '高强度运动' },
+    ],
   },
   {
-    key: 'guide',
-    icon: '📖',
-    name: '膳食指南',
-    hint: '依据《中国居民膳食指南（2022）》检索作答，答案下附原文出处',
-    placeholder: '比如：每天吃多少盐合适？',
-    presets: ['每天吃多少盐合适？', '每天要喝多少水？', '孩子早餐怎么搭配？'],
-    intent: 'guide',
-  },
-  {
-    key: 'fridge_status',
-    icon: '🧊',
-    name: '冰箱临期',
-    hint: '查看你冰箱里临期与过期物品摘要',
-    placeholder: '问问冰箱临期情况',
-    presets: ['冰箱里有什么快过期？'],
-    intent: 'fridge_status',
+    key: 'goal',
+    label: '饮食目标',
+    type: 'select',
+    options: [
+      { v: 'balanced', t: '均衡膳食' },
+      { v: 'fat_loss', t: '科学减脂' },
+      { v: 'sugar_control', t: '控糖稳糖' },
+      { v: 'three_highs', t: '三高管理' },
+      { v: 'pregnancy', t: '备孕/孕期营养' },
+    ],
   },
 ]
+const LIST_FIELDS = [
+  { key: 'allergens', label: '过敏原' },
+  { key: 'avoid_foods', label: '忌口' },
+  { key: 'preferences', label: '口味偏好' },
+  { key: 'allergens_add', label: '新增过敏原' },
+  { key: 'allergens_remove', label: '去掉过敏原' },
+  { key: 'avoid_foods_add', label: '新增忌口' },
+  { key: 'avoid_foods_remove', label: '去掉忌口' },
+  { key: 'preferences_add', label: '新增口味' },
+  { key: 'preferences_remove', label: '去掉口味' },
+]
 
-const activeKey = ref(SKILLS[0].key)
-const active = computed(() => SKILLS.find((s) => s.key === activeKey.value) || SKILLS[0])
 const messages = ref([])
 const question = ref('')
 const loading = ref(false)
 const scroller = ref(null)
+const sessions = ref([])
+const sessionId = ref('')
+const pendingHitl = ref(null)
+const hitlDrafts = ref([])
+const historyOpen = ref(false)
+
+const sidKey = () => `ssj_asst_sid_${store.user?.id || 'anon'}`
+const waitingConfirm = computed(() => !!pendingHitl.value)
+const sendLocked = computed(() => loading.value || waitingConfirm.value)
+const pendingBlocked = computed(() => (pendingHitl.value?.action_requests || []).some((req) => req.missing_target))
+const missingHint = (req) => {
+  if (req.name === 'add_fridge_item') return '还没有要添加的食材名称，请取消后重新说明。'
+  if (req.name === 'update_fridge_item' || req.name === 'delete_fridge_item') return '没有找到对应食材，请取消后重新说明。'
+  if (req.name === 'clone_meal' || req.name === 'delete_meal') return '没有找到对应餐次，请取消后重新说明。'
+  if (req.name === 'log_meal') return '这餐还没有可确认的菜品。'
+  if (req.name === 'save_meal_plan') return '当前没有可保存的方案草稿。'
+  if (req.name === 'apply_replace_plan_item') return '没有找到要替换的那一餐，或替换草稿不完整。'
+  return '这项修改信息不完整，请取消后重试。'
+}
 
 const scrollToEnd = async () => {
   await nextTick()
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
 }
 
-const reset = (key = activeKey.value) => {
-  activeKey.value = key
-  messages.value = [{ role: 'bot', text: '你好，我是青小橙。想了解什么，直接问我就行。' }]
+const toUiMessages = (rows) => {
+  const out = [WELCOME]
+  for (const m of rows || []) {
+    out.push({
+      role: m.role === 'user' ? 'user' : 'bot',
+      text: m.content || '',
+      sources: m.sources || [],
+    })
+  }
+  return out
+}
+
+const clone = (value) => JSON.parse(JSON.stringify(value ?? {}))
+const listText = (value) => (Array.isArray(value) ? value.join('、') : String(value || ''))
+const splitList = (text) => String(text || '').split(/[、,，]/).map((s) => s.trim()).filter(Boolean)
+
+const parseFoods = (foods) => {
+  if (Array.isArray(foods)) return foods
+  if (typeof foods === 'string') {
+    try { return JSON.parse(foods) } catch { return [] }
+  }
+  return []
+}
+
+const qtyOf = (value) => {
+  const n = parseInt(String(value ?? '').replace(/[^\d]/g, ''), 10)
+  return Number.isFinite(n) && n > 0 ? n : 1
+}
+
+const bumpQty = (ri, delta) => {
+  const draft = hitlDrafts.value[ri]
+  if (!draft) return
+  draft.quantity = Math.max(1, qtyOf(draft.quantity) + delta)
+}
+
+const makeDraft = (req) => {
+  const args = clone(req.args || {})
+  if (req.name === 'add_fridge_item') {
+    args.name = args.name || ''
+    args.quantity = qtyOf(args.quantity)
+    args.location = args.location || '冷藏'
+    args.category = normalizeCategory(args.category)
+    args.expiry_date = args.expiry_date || ''
+  }
+  if (req.name === 'log_meal') {
+    args.foods = parseFoods(args.foods).map((f) => ({ name: f.name || '', weight_g: f.weight_g ?? '' }))
+    args.meal_type = args.meal_type || 'lunch'
+  }
+  if (req.name === 'patch_profile') {
+    for (const field of [...PROFILE_FIELDS, ...LIST_FIELDS]) {
+      if (args[field.key] == null) delete args[field.key]
+    }
+    for (const field of LIST_FIELDS) {
+      if (args[field.key] != null) args[`${field.key}Text`] = listText(args[field.key])
+    }
+  }
+  if (req.name === 'update_fridge_item') {
+    const current = req.current || {}
+    args.name = args.name || current.name || ''
+    args.quantity = qtyOf(args.quantity || current.quantity)
+    args.location = args.location || current.location || '冷藏'
+    args.category = normalizeCategory(args.category || current.category, current.item_type)
+    args.expiry_date = args.expiry_date || current.expiry_date || ''
+  }
+  if (req.name === 'clone_meal') {
+    args.meal_type = args.meal_type || req.current?.meal_type || 'lunch'
+  }
+  if (req.name === 'save_meal_plan') {
+    const draft = typeof args.draft === 'string' ? parseFoods(args.draft) : args.draft
+    args.draft = draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : clone(args)
+  }
+  if (req.name === 'apply_replace_plan_item') {
+    const draft = typeof args.draft === 'string' ? parseFoods(args.draft) : args.draft
+    args.draft = draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : {}
+    args.draft.ingredientsText = listText(args.draft.ingredients)
+  }
+  return args
+}
+
+const setPending = (data) => {
+  pendingHitl.value = data
+  hitlDrafts.value = (data?.action_requests || []).map(makeDraft)
+}
+
+const refreshSessions = async () => {
+  sessions.value = await listAssistantSessions()
+}
+
+const restorePending = async (id) => {
+  setPending(id ? await loadAssistantPending(id) : null)
+  if (pendingHitl.value) scrollToEnd()
+}
+
+const openSession = async (id) => {
+  historyOpen.value = false
+  sessionId.value = id
+  localStorage.setItem(sidKey(), id)
+  const data = await loadAssistantHistory(id)
+  messages.value = toUiMessages(data?.messages || [])
+  await restorePending(id)
   scrollToEnd()
+}
+
+const startNew = async () => {
+  const created = await createAssistantSession()
+  if (!created?.session_id) return toast('没法新建会话')
+  await refreshSessions()
+  sessionId.value = created.session_id
+  localStorage.setItem(sidKey(), created.session_id)
+  messages.value = [WELCOME]
+  setPending(null)
+  historyOpen.value = false
+}
+
+const removeSession = async (id) => {
+  if (!id) return
+  const ok = await deleteAssistantSession(id)
+  if (!ok) return toast('删除失败')
+  await refreshSessions()
+  if (sessionId.value === id) {
+    const next = sessions.value[0]
+    if (next) await openSession(next.session_id)
+    else await startNew()
+  }
+}
+
+const boot = async () => {
+  await refreshSessions()
+  const saved = localStorage.getItem(sidKey()) || ''
+  const hit = sessions.value.find((s) => s.session_id === saved) || sessions.value[0]
+  if (hit) await openSession(hit.session_id)
+  else {
+    sessionId.value = ''
+    messages.value = [WELCOME]
+    setPending(null)
+  }
 }
 
 watch(
   () => store.overlays.assistant,
   (open) => {
-    if (!open) return
-    const preset = SKILLS.find((s) => s.key === store.steps.assistant)
-    reset(preset ? preset.key : activeKey.value)
+    if (!open) {
+      historyOpen.value = false
+      return
+    }
+    boot()
   }
 )
 
+const refreshAfterWrite = async () => {
+  await Promise.all([loadProfile(), loadHome(), loadFridge(), loadLatestPlan()])
+}
+
+const applyStreamEvent = (pending, ev) => {
+  if (ev.type === 'delta') {
+    pending.loading = false
+    pending.text += ev.text || ''
+    scrollToEnd()
+  } else if (ev.type === 'interrupt') {
+    pending.loading = false
+    pending.streaming = false
+    setPending(ev.data || {})
+    if (ev.data?.session_id) {
+      sessionId.value = ev.data.session_id
+      localStorage.setItem(sidKey(), ev.data.session_id)
+    }
+    pending.text = ''
+    scrollToEnd()
+  } else if (ev.type === 'result') {
+    const data = ev.data || {}
+    pending.text = data.answer || pending.text || '没得到有效回答'
+    pending.sources = data.sources || []
+    pending.intent = data.intent
+    setPending(null)
+    if (data.session_id) {
+      sessionId.value = data.session_id
+      localStorage.setItem(sidKey(), data.session_id)
+    }
+  } else if (ev.type === 'error') {
+    pending.text = ev.message || '助手暂不可用'
+  }
+}
+
 const ask = async (preset) => {
+  if (waitingConfirm.value) return toast('请先确认或取消当前修改')
   const q = (preset ?? question.value).trim()
   if (q.length < 2) return toast('先输入一个问题')
+  if (!store.token) {
+    store.overlays.auth = true
+    return toast('请先登录')
+  }
   question.value = ''
   messages.value.push({ role: 'user', text: q })
-  const pending = { role: 'bot', text: '', loading: true }
-  messages.value.push(pending)
+  messages.value.push({ role: 'bot', text: '', loading: true, streaming: true })
+  const pending = messages.value[messages.value.length - 1]
   loading.value = true
   scrollToEnd()
-
-  const r = await askAssistant(q, active.value.intent)
+  const ok = await streamAssistant(q, sessionId.value || null, (ev) => applyStreamEvent(pending, ev))
   pending.loading = false
-  if (r?.offline) {
-    pending.text = r.answer || '助手暂不可用'
-  } else {
-    pending.text = r.answer || '没得到有效回答'
-    pending.sources = r.sources || []
-    pending.intent = r.intent
-  }
+  pending.streaming = false
+  if (!ok && !pending.text) pending.text = '助手暂不可用'
+  else if (!pending.text && !waitingConfirm.value) pending.text = '没得到有效回答'
+  else refreshSessions()
   loading.value = false
   scrollToEnd()
+}
+
+const packArgs = (name, draft, original = {}) => {
+  if (name === 'add_fridge_item') {
+    return {
+      name: String(draft.name || '').trim(),
+      quantity: String(qtyOf(draft.quantity)),
+      location: draft.location || '冷藏',
+      category: draft.category || '其他',
+      expiry_date: draft.expiry_date || null,
+    }
+  }
+  if (name === 'update_fridge_item') {
+    return {
+      item_id: Number(draft.item_id),
+      name: String(draft.name || '').trim() || null,
+      quantity: String(qtyOf(draft.quantity)),
+      location: draft.location || null,
+      category: draft.category || null,
+      expiry_date: draft.expiry_date || null,
+    }
+  }
+  if (name === 'delete_fridge_item') return { item_id: Number(draft.item_id ?? original.item_id) }
+  if (name === 'patch_profile') {
+    const args = {}
+    for (const field of PROFILE_FIELDS) {
+      if (!(field.key in original) || original[field.key] == null) continue
+      args[field.key] = field.type === 'number' ? Number(draft[field.key]) : draft[field.key]
+    }
+    for (const field of LIST_FIELDS) {
+      if (!(field.key in original) || original[field.key] == null) continue
+      args[field.key] = splitList(draft[`${field.key}Text`])
+    }
+    return args
+  }
+  if (name === 'log_meal') {
+    return {
+      foods: (draft.foods || []).map((f) => ({ name: String(f.name || '').trim(), weight_g: Number(f.weight_g) })),
+      meal_type: draft.meal_type || 'lunch',
+    }
+  }
+  if (name === 'clone_meal') return { meal_id: Number(draft.meal_id ?? original.meal_id), meal_type: draft.meal_type || null }
+  if (name === 'delete_meal') return { meal_id: Number(draft.meal_id ?? original.meal_id) }
+  if (name === 'save_meal_plan') return { draft: clone(draft.draft || {}) }
+  if (name === 'apply_replace_plan_item') {
+    const plan = clone(draft.draft || {})
+    plan.ingredients = splitList(plan.ingredientsText ?? listText(plan.ingredients))
+    delete plan.ingredientsText
+    if (plan.calories !== undefined && plan.calories !== '') plan.calories = Number(plan.calories)
+    return { item_id: Number(draft.item_id ?? original.item_id), draft: plan }
+  }
+  if (name === 'save_weekly_report') return {}
+  return clone(original)
+}
+
+const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
+
+const refreshMealPreview = async (index) => {
+  const req = pendingHitl.value?.action_requests?.[index]
+  const draft = hitlDrafts.value[index]
+  if (!req || req.name !== 'log_meal' || !draft) return
+  const foods = (draft.foods || []).filter((f) => f.name && Number(f.weight_g) > 0)
+  if (!foods.length) return
+  try {
+    const data = await analyzeManual(foods, draft.meal_type || 'lunch')
+    req.nutrition_preview = {
+      foods: (data.foods || []).map((f) => ({
+        name: f.name,
+        weight_g: f.weight_g,
+        calories: f.nutrition?.calories || 0,
+      })),
+      calories: data.summary?.calories || 0,
+      warnings: req.nutrition_preview?.warnings || [],
+    }
+  } catch {
+    /* 预览失败时仍保留上次服务端热量 */
+  }
+}
+
+const decideHitl = async (type) => {
+  if (!pendingHitl.value || !sessionId.value) return
+  if (type === 'approve' && pendingBlocked.value) return toast('当前确认信息不完整，请先取消')
+  const requests = pendingHitl.value.action_requests || []
+  let decisions
+  if (type === 'reject') {
+    decisions = (requests.length ? requests : [{}]).map(() => ({ type: 'reject' }))
+  } else {
+    decisions = requests.map((req, i) => {
+      const original = req.args || {}
+      const baseline = packArgs(req.name, makeDraft(req), original)
+      const args = packArgs(req.name, hitlDrafts.value[i] || makeDraft(req), original)
+      if (!changed(args, baseline)) return { type: 'approve' }
+      return { type: 'edit', edited_action: { name: req.name, args } }
+    })
+    if (!decisions.length) decisions = [{ type: 'approve' }]
+  }
+  messages.value.push({ role: 'bot', text: '', loading: true, streaming: true })
+  const pending = messages.value[messages.value.length - 1]
+  loading.value = true
+  setPending(null)
+  scrollToEnd()
+  const ok = await resumeAssistant(sessionId.value, decisions, (ev) => applyStreamEvent(pending, ev))
+  pending.loading = false
+  pending.streaming = false
+  if (!ok && !pending.text) pending.text = '助手暂不可用'
+  else if (!pending.text && !waitingConfirm.value) pending.text = type === 'approve' ? '已按确认结果继续。' : '已取消这项修改。'
+  if (type === 'approve' && !waitingConfirm.value) await refreshAfterWrite()
+  loading.value = false
+  refreshSessions()
+  scrollToEnd()
+}
+
+const mealTitle = (meal) => {
+  if (!meal) return ''
+  const names = (meal.items || []).map((it) => it.name).join('、')
+  return `${MEAL_LABEL[meal.meal_type] || meal.meal_type} · ${names || '未命名'}`
 }
 </script>
 
 <template>
-  <div class="overlay feature" :class="{ open: store.overlays.assistant }">
-    <div class="feature-panel">
-      <div class="f-hero">
-        <div class="f-back" @click="closeOverlay('assistant')">←</div>
+  <div class="overlay feature asst-overlay" :class="{ open: store.overlays.assistant }">
+    <div class="feature-panel asst-panel">
+      <div class="asst-top">
+        <button type="button" class="asst-history-btn" title="对话历史" aria-label="对话历史" @click="historyOpen = !historyOpen">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M5 4h11a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H10l-4.2 3.2A1 1 0 0 1 4 18.4V7a3 3 0 0 1 1-2.24V4zm2 4v2h8V8H7zm0 4v2h5v-2H7z"/>
+          </svg>
+        </button>
         <div class="f-title">健康 AI 助手</div>
-        <div class="hero-row">
-          <div class="f-desc big">{{ active.hint }}</div>
-          <div class="hero-art">🥝💬</div>
-        </div>
+        <button type="button" class="asst-new-btn" title="新对话" aria-label="新对话" :disabled="loading" @click="startNew">＋</button>
+        <button type="button" class="asst-close" title="关闭" @click="closeOverlay('assistant')">×</button>
       </div>
 
-      <div class="f-body asst-body">
-        <div class="asst-skills">
-          <span
-            v-for="sk in SKILLS"
-            :key="sk.key"
-            class="asst-skill"
-            :class="{ on: sk.key === activeKey }"
-            @click="reset(sk.key)"
-          >{{ sk.icon }} {{ sk.name }}</span>
-        </div>
+      <div class="asst-history-mask" :class="{ open: historyOpen }" @click="historyOpen = false"></div>
+      <aside class="asst-history" :class="{ open: historyOpen }" :aria-hidden="!historyOpen" :inert="!historyOpen">
+        <div class="asst-history-title">对话历史</div>
+        <button
+          v-for="s in sessions"
+          :key="s.session_id"
+          type="button"
+          class="asst-session"
+          :class="{ on: s.session_id === sessionId }"
+          :disabled="loading"
+          @click="openSession(s.session_id)"
+        >
+          <span class="asst-session-title">{{ s.title || '新对话' }}</span>
+          <span class="asst-session-del" @click.stop="removeSession(s.session_id)">×</span>
+        </button>
+      </aside>
 
+      <div class="f-body asst-body">
         <div class="asst-list" ref="scroller">
-          <div class="asst-msg" :class="m.role" v-for="(m, i) in messages" :key="i">
+          <div class="asst-msg" :class="m.role" v-for="(m, i) in messages" :key="i" v-show="m.role === 'user' || m.loading || m.text || m.sources?.length">
             <div class="asst-avatar">{{ m.role === 'bot' ? '🥝' : '我' }}</div>
             <div class="asst-bubble">
-              <div v-if="m.loading" class="asst-typing">正在想…</div>
+              <div v-if="m.loading && !m.text" class="asst-typing">正在想…</div>
               <template v-else>
-                <div class="asst-text">{{ m.text }}</div>
+                <div v-if="m.role === 'user'" class="asst-text">{{ m.text }}</div>
+                <AssistantMarkdown v-else :text="m.text" :live="!!m.streaming" />
                 <div v-if="m.sources?.length" class="asst-sources">
                   <div v-for="(s, si) in m.sources" :key="si" class="asst-source">
                     [{{ s.ref || si + 1 }}] {{ s.source }} · {{ s.section }}
@@ -124,14 +477,130 @@ const ask = async (preset) => {
               </template>
             </div>
           </div>
+
+          <div v-if="pendingHitl" class="asst-hitl">
+            <div class="asst-hitl-title">请确认这项修改</div>
+            <p class="muted">确认前不会写入。可以直接改下面的内容再确认。</p>
+            <div v-for="(req, ri) in pendingHitl.action_requests || []" :key="ri" class="asst-hitl-item">
+              <div class="asst-hitl-name">{{ ACTION_LABEL[req.name] || req.description || '待确认修改' }}</div>
+              <p v-if="req.missing_target" class="muted">{{ missingHint(req) }}</p>
+
+              <template v-else-if="hitlDrafts[ri] && (req.name === 'add_fridge_item' || req.name === 'update_fridge_item')">
+                <label class="asst-hitl-field">名称<input v-model="hitlDrafts[ri].name"></label>
+                <label class="asst-hitl-field">数量
+                  <div class="asst-hitl-stepper">
+                    <button type="button" aria-label="减少数量" :disabled="qtyOf(hitlDrafts[ri].quantity) <= 1" @click="bumpQty(ri, -1)">−</button>
+                    <input
+                      inputmode="numeric"
+                      pattern="[0-9]*"
+                      :value="hitlDrafts[ri].quantity"
+                      @input="hitlDrafts[ri].quantity = String($event.target.value || '').replace(/[^\d]/g, '')"
+                      @blur="hitlDrafts[ri].quantity = qtyOf(hitlDrafts[ri].quantity)"
+                    >
+                    <button type="button" aria-label="增加数量" @click="bumpQty(ri, 1)">+</button>
+                  </div>
+                </label>
+                <label class="asst-hitl-field">位置
+                  <select v-model="hitlDrafts[ri].location">
+                    <option>冷藏</option><option>冷冻</option><option>常温</option>
+                  </select>
+                </label>
+                <label class="asst-hitl-field">分类
+                  <select v-model="hitlDrafts[ri].category">
+                    <option v-for="c in (hitlDrafts[ri].category === '剩菜' ? ['剩菜'] : INGREDIENT_CATEGORIES)" :key="c">{{ c }}</option>
+                  </select>
+                </label>
+                <label class="asst-hitl-field">到期日<input type="date" v-model="hitlDrafts[ri].expiry_date"></label>
+              </template>
+
+              <template v-else-if="req.name === 'delete_fridge_item'">
+                <p>将删除：{{ req.current?.name }} {{ req.current?.quantity || '' }}</p>
+              </template>
+
+              <template v-else-if="req.name === 'patch_profile'">
+                <label v-for="field in PROFILE_FIELDS" v-show="field.key in (req.args || {}) && req.args[field.key] != null" :key="field.key" class="asst-hitl-field">
+                  {{ field.label }}
+                  <select v-if="field.type === 'select'" v-model="hitlDrafts[ri][field.key]">
+                    <option v-for="opt in field.options" :key="opt.v" :value="opt.v">{{ opt.t }}</option>
+                  </select>
+                  <input v-else :type="field.type || 'text'" v-model="hitlDrafts[ri][field.key]">
+                </label>
+                <label v-for="field in LIST_FIELDS" v-show="field.key in (req.args || {}) && req.args[field.key] != null" :key="field.key" class="asst-hitl-field">
+                  {{ field.label }}<input v-model="hitlDrafts[ri][field.key + 'Text']" placeholder="多项用顿号分隔">
+                </label>
+              </template>
+
+              <template v-else-if="req.name === 'log_meal'">
+                <label class="asst-hitl-field">餐次
+                  <select v-model="hitlDrafts[ri].meal_type" @change="refreshMealPreview(ri)">
+                    <option value="breakfast">早餐</option>
+                    <option value="lunch">午餐</option>
+                    <option value="dinner">晚餐</option>
+                    <option value="snack">加餐</option>
+                  </select>
+                </label>
+                <div v-for="(food, fi) in hitlDrafts[ri].foods" :key="fi" class="asst-hitl-food">
+                  <input v-model="food.name" placeholder="菜名" @blur="refreshMealPreview(ri)">
+                  <input type="number" v-model="food.weight_g" placeholder="克重" @blur="refreshMealPreview(ri)">
+                  <span>g</span>
+                </div>
+                <p v-if="req.nutrition_preview" class="muted">
+                  服务端换算约 {{ Math.round(req.nutrition_preview.calories || 0) }} kcal
+                  <span v-if="req.nutrition_preview.warnings?.length"> · 注意可能含 {{ req.nutrition_preview.warnings.join('、') }}</span>
+                </p>
+              </template>
+
+              <template v-else-if="req.name === 'clone_meal' || req.name === 'delete_meal'">
+                <p>{{ req.name === 'clone_meal' ? '将复刻' : '将删除' }}：{{ mealTitle(req.current) }}</p>
+                <label v-if="req.name === 'clone_meal'" class="asst-hitl-field">记到
+                  <select v-model="hitlDrafts[ri].meal_type">
+                    <option value="breakfast">早餐</option>
+                    <option value="lunch">午餐</option>
+                    <option value="dinner">晚餐</option>
+                    <option value="snack">加餐</option>
+                  </select>
+                </label>
+              </template>
+
+              <template v-else-if="hitlDrafts[ri] && req.name === 'save_meal_plan'">
+                <p class="muted">{{ hitlDrafts[ri].draft?.summary_text || '将保存当前预览方案' }}</p>
+                <div v-for="day in hitlDrafts[ri].draft?.days || []" :key="day.day_index" class="asst-hitl-plan">
+                  <b>第 {{ day.day_index }} 天</b>
+                  <label v-for="(meal, mi) in day.meals || []" :key="mi" class="asst-hitl-field">
+                    {{ MEAL_LABEL[meal.meal_type] || meal.meal_type }}
+                    <input v-model="meal.dish_name">
+                  </label>
+                </div>
+              </template>
+
+              <template v-else-if="hitlDrafts[ri] && req.name === 'apply_replace_plan_item'">
+                <p class="muted">将替换：第 {{ req.current?.day_index }} 天 {{ MEAL_LABEL[req.current?.meal_type] || req.current?.meal_type }} · {{ req.current?.dish_name }}</p>
+                <label class="asst-hitl-field">新菜名<input v-model="hitlDrafts[ri].draft.dish_name"></label>
+                <label class="asst-hitl-field">食材<input v-model="hitlDrafts[ri].draft.ingredientsText" placeholder="多项用顿号分隔"></label>
+                <label class="asst-hitl-field">热量<input type="number" v-model="hitlDrafts[ri].draft.calories"></label>
+              </template>
+
+              <template v-else-if="req.name === 'save_weekly_report'">
+                <p>将生成并保存近 7 天营养周报。</p>
+              </template>
+            </div>
+            <div class="asst-hitl-actions">
+              <button class="btn btn-primary" :disabled="loading || pendingBlocked" @click="decideHitl('approve')">确认</button>
+              <button class="btn btn-dark" :disabled="loading" @click="decideHitl('reject')">取消</button>
+            </div>
+          </div>
         </div>
 
         <div class="asst-presets">
-          <button v-for="p in active.presets" :key="p" type="button" class="asst-preset" :disabled="loading" @click="ask(p)">{{ p }}</button>
+          <button v-for="p in PRESETS" :key="p" type="button" class="asst-preset" :disabled="sendLocked" @click="ask(p)">{{ p }}</button>
         </div>
         <div class="asst-input">
-          <input v-model="question" :placeholder="active.placeholder" :disabled="loading" @keyup.enter="ask()">
-          <button class="btn btn-primary" :disabled="loading" @click="ask()">发送</button>
+          <input v-model="question" :placeholder="waitingConfirm ? '请先确认或取消当前修改' : PLACEHOLDER" :disabled="sendLocked" @keyup.enter="ask()">
+          <button type="button" class="asst-send" title="发送" aria-label="发送" :disabled="sendLocked" @click="ask()">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path fill="currentColor" d="M12 4.5 5.8 10.7l1.4 1.4L11 8.3V19h2V8.3l3.8 3.8 1.4-1.4z"/>
+            </svg>
+          </button>
         </div>
       </div>
     </div>
