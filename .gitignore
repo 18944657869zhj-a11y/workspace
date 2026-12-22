@@ -33,7 +33,6 @@ backend/training/intent/data/augmented.jsonl
 backend/training/intent/data/train.jsonl
 backend/training/intent/data/val.jsonl
 backend/training/intent/data/test.jsonl
-backend/training/intent/data/label_mapping.json
 backend/training/intent/data/test_misses.jsonl
 
 
