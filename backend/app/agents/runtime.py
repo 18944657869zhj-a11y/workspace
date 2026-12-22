@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -20,8 +21,16 @@ from langgraph.types import Command
 
 from app.agents.call_ctx import bind_call
 from app.agents.intent import resolve_intent
+from app.agents.write_const import WRITE_TOOLS
 from app.agents.write_detect import is_write_turn
 from app.llm.trace import trace_config
+
+# 完成态措辞：只有真的调用了写工具才允许出现，否则是模型自报成功。
+_COMPLETION_CLAIM = re.compile(
+    r"(已(?:经)?(?:为您|为你|帮您|帮你)?(?:提交|添加|加|记录|记|保存|删除|删|改|修改|更新|复刻|移除|录入|设置|设为)|"
+    r"已从.{0,24}(?:更新|修改|改为|变成|变为)|"
+    r"完成(?:录入|添加|记录|保存|修改|更新)|录入成功|写入成功|已按确认)"
+)
 
 
 def last_user_text(messages: list[Any]) -> str:
@@ -219,6 +228,17 @@ def hide_write_stream(
     return is_write_turn(intent, text)
 
 
+def claimed_write_without_commit(answer: str, messages: list[Any]) -> bool:
+    """回答声称已改但本轮没有写工具返回时返回 True，防止模型自报成功。"""
+    # 只有 ToolMessage 才是真实工具结果，AIMessage 里自述的「已保存」不算提交证据。
+    if not _COMPLETION_CLAIM.search(answer or ""):
+        return False
+    for msg in messages:
+        if isinstance(msg, ToolMessage) and str(getattr(msg, "name", "") or "") in WRITE_TOOLS:
+            return False
+    return True
+
+
 def result_payload(result: dict[str, Any], previous_workflow: str) -> dict[str, Any]:
     """把图最终状态收成接口返回：回答、意图、引用、观测字段。"""
     messages = result.get("messages") or []
@@ -226,7 +246,11 @@ def result_payload(result: dict[str, Any], previous_workflow: str) -> dict[str, 
     answer = last_ai_text(messages) or ""
     active = str(result.get("active_workflow") or result.get("intent") or "")
     sources, meta = sources_from_tools(messages)
+    # 完成态守卫：专科agent可能自报「已记录」，但本轮没有写工具返回就一律不认。
+    if claimed_write_without_commit(answer, messages):
+        answer = "我还没有执行这项修改。请确认要添加、修改或删除什么，我会先给你确认卡。"
     grounded = ground_answer(answer, messages)
+
     return {
         # ground_answer 只做风险提示，不替换业务工具的真实数据或重新计算营养。
         "answer": grounded,
@@ -245,7 +269,7 @@ def ground_answer(answer: str, messages: list[Any]) -> str:
     if not text:
         return text
     facts = []
-    # 可信数字来自工具原文和 query_flow 注入的“当前真实数据”，不采信模型自己的历史消息。
+    # 可信数字来自工具原文和 query_flow 注入的"当前真实数据"，不采信模型自己的历史消息。
     for msg in messages:
         if isinstance(msg, ToolMessage):
             facts.append(msg.content if isinstance(msg.content, str) else str(msg.content))

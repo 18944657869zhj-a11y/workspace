@@ -1,4 +1,8 @@
-"""厨房工具：菜谱事实、换菜上下文、烹饪片段、清库存、盲盒。"""
+"""厨房工具：菜谱事实、换菜上下文、烹饪片段、清库存、盲盒。
+
+这些工具只负责取数/检索（返回 JSON 事实或指南片段），不生成菜谱正文、不落库；
+生成与表述交给助手编排层，便于控制忌口过滤与引用来源。
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ def kitchen_tools(session: Session, user_id: int) -> list[BaseTool]:
     @tool
     def suggest_recipes(meal_type: str = "dinner", people_count: int = 2) -> str:
         """汇总冰箱、缺口和指南片段，不生成菜谱正文。"""
+        # 只拼装上下文事实；people_count 原样回传，供编排层按人数调整文案
         ctx = build_recipe_context(session, user_id, meal_type=meal_type)
         return json_tool(
             {
@@ -32,6 +37,7 @@ def kitchen_tools(session: Session, user_id: int) -> list[BaseTool]:
     @tool
     def replace_dish(dish_name: str, meal_type: str = "dinner", reason: str = "换个口味") -> str:
         """返回换菜所需的原菜、忌口和原因，不生成替换菜。"""
+        # 合并过敏原与忌口作为换菜硬约束，避免模型推荐不可吃食材
         profile = ProfileService(session).get_profile(user_id)
         avoid = [*(profile.get("allergens") or []), *(profile.get("avoid_foods") or [])]
         return json_tool(
@@ -58,6 +64,7 @@ def kitchen_tools(session: Session, user_id: int) -> list[BaseTool]:
     def clear_stock_recipes() -> str:
         """列出临期食材和对应指南片段，不生成清库存菜谱。"""
         items = FridgeService(session).list_with_expiry(user_id=user_id)["items"]
+        # 只取食材类且状态为过期/临期/快临期的条目，排除成品菜等非食材项
         urgent = [
             i["name"]
             for i in items
@@ -65,6 +72,7 @@ def kitchen_tools(session: Session, user_id: int) -> list[BaseTool]:
             and i["state"] in ("expired", "expiring", "soon")
         ]
         ingredients = "、".join(urgent)
+        # 没有临期食材时不构造上下文，直接返回空结果
         ctx = (
             build_recipe_context(session, user_id, meal_type="dinner", ingredients=ingredients)
             if urgent

@@ -37,9 +37,12 @@ from app.rag.vector_store import get_vector_store
 
 logger = get_logger("rag")
 
+# 加权融合权重：dense 语义为主、BM25 词面为辅（实测见模块说明）
 _DENSE_WEIGHT = 0.9
 _SPARSE_WEIGHT = 0.1
+# 最小召回条数，保证 top_k 很小时也有足够候选去重
 _MIN_FETCH = 20
+# 父块超过此长度时只取命中子块附近的窗口，防止塞爆上下文
 MAX_PARENT_CHARS = 2500
 _RERANK_PATH = "/api/v1/services/rerank/text-rerank/text-rerank"
 

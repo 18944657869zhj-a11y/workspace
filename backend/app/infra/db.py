@@ -28,7 +28,9 @@ def _ensure_engine() -> tuple[Engine, sessionmaker[Session]]:
     """懒初始化：import 阶段不连库，避免测试/离线场景被数据库拖住。"""
     global _engine, _session_factory
     if _engine is None:
+        # pool_pre_ping 在取连接前探活，避免拿到 MySQL 已断开的空闲连接
         _engine = create_engine(get_settings().database_url, pool_pre_ping=True, future=True)
+        # expire_on_commit=False 让提交后仍能读取已提交对象的属性
         _session_factory = sessionmaker(bind=_engine, expire_on_commit=False)
     assert _session_factory is not None
     return _engine, _session_factory

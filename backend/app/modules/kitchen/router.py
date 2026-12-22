@@ -1,4 +1,8 @@
-"""厨房助手接口：含食查查安全工作流、菜谱推荐、点餐评估与烹饪指导。"""
+"""厨房助手接口：含食查查安全工作流、菜谱推荐、点餐评估与烹饪指导。
+
+所有端点都经 get_current_user 鉴权并按功能维度限流；流式端点把 service 产出的事件
+包成 SSE，并在流开始后以 error 事件兜底异常。
+"""
 
 from __future__ import annotations
 
@@ -45,6 +49,7 @@ async def what_to_eat_stream(
     dishes: int = Form(3),
     user: UserRow = Depends(get_current_user),
 ) -> AsyncIterable[ServerSentEvent]:
+    # mode=eat/cook 与 dishes 由前端表单传入；按 recipes_stream 维度限流
     enforce_llm_rate_limit(user.id, "recipes_stream")
     try:
         async for event in KitchenService.stream_recipes(
@@ -118,6 +123,7 @@ def label_check(
 ) -> dict[str, Any]:
     enforce_llm_rate_limit(user.id, "vision")
     image_bytes, _ = read_validated_image(image)
+    # 从档案取过敏原与忌口注入安全工作流，避免前端可伪造的宽松参数
     with session_scope() as session:
         prof = ProfileService(session).get_profile(user.id)
     return success(
@@ -131,4 +137,5 @@ def label_check(
 
 @router.get("/api/blind-box")
 def blind_box() -> dict[str, Any]:
+    # 纯本地随机，不耗 LLM 也不依赖登录
     return success(KitchenService.blind_box())

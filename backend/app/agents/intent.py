@@ -58,15 +58,15 @@ class RouteResult(BaseModel):
 _MEDICAL = re.compile(
     r"(确诊|诊断|处方|开药|用药|癌症|肿瘤|血糖降到|血压药|化疗|手术能不能|治好我)",
 )
-# 配料表在对话中只负责引导到拍照入口，不能因出现“成分”就让文本模型假装识图。
+# 配料表在对话中只负责引导到拍照入口，不能因出现"成分"就让文本模型假装识图。
 _LABEL = re.compile(r"(配料表|食查查|成分表|配料/进口)")
-# 冰箱正则同时覆盖库存状态、添加和删除；否定式“没加/没删”用于承接未完成的写草稿。
+# 冰箱正则同时覆盖库存状态、添加和删除；否定式"没加/没删"用于承接未完成的写草稿。
 _FRIDGE = re.compile(
     r"(冰箱|临期|过期|到期日|保质期|库存|还剩什么|快坏了|"
     r"加一份|加一个|加个|加份|加点|加一点|添加|加上|放进去|放入|放进|加进去|加进|"
     r"删掉|删除|删了|丢掉|去掉|移除|不要了|没加|没有加)"
 )
-# 记餐规则要求明确记录话术，或餐次与“吃了/克重”的组合，降低普通谈吃被误判为落库的概率。
+# 记餐规则要求明确记录话术，或餐次与"吃了/克重"的组合，降低普通谈吃被误判为落库的概率。
 _MEALS = re.compile(
     r"(记一餐|记午餐|记早餐|记晚餐|记下午餐|今天吃了|三餐记录|复刻|删掉这餐|删除这餐|删除一餐|饮食记录|"
     r"帮我记录|记录一下|(早餐|午餐|晚餐|早饭|午饭|晚饭).{0,6}吃了|"
@@ -75,15 +75,21 @@ _MEALS = re.compile(
 )
 # 下列正则分别识别营养统计、档案、方案、厨房、食韵和指南的强领域词。
 _NUTRITION = re.compile(r"(营养汇总|吃了多少|热量够不够|营养趋势|营养周报|四季周记|达成率)")
-_PROFILE = re.compile(r"(健康档案|过敏原|忌口|身高|体重|改档案|我的档案|口味偏好)")
+_PROFILE = re.compile(
+    r"(健康档案|过敏原|忌口|身高|体重|改档案|我的档案|口味偏好|胖了|瘦了|长胖|变胖|变瘦|重了|轻了|增重|减重|涨了)"
+)
+# 写流程后的质疑句必须回到原专科，避免「没变啊」被 BERT 判成营养/闲聊而跑偏。
+_CONTRADICTION = re.compile(
+    r"(没变|没改|没更新|没生效|没成功|没有变|没有改|没删|没加|没有删|没有加|不对|错了|怎么没)"
+)
 _PLAN = re.compile(r"(膳食方案|一周方案|换一餐|生成方案)")
 _KITCHEN = re.compile(r"(吃什么|菜谱|烹饪|怎么做|盲盒|清库存|今晚吃)")
 _SHIYUN = re.compile(r"(食韵|古籍菜谱)")
 _GUIDE = re.compile(r"(膳食指南|每天吃多少盐|食品安全|能不能吃)")
 # 写流程中的短确认句，延续上一轮专科
-# 先剥离空白和中英文标点再整句匹配，避免“好的，那今天吃什么”被误当成纯确认。
+# 先剥离空白和中英文标点再整句匹配，避免"好的，那今天吃什么"被误当成纯确认。
 _ACK = re.compile(r"^(确定|确认|好的|是的|可以|行)$")
-# 只有这些专科存在跨轮写确认；闲聊或指南中的“可以”不应延续成业务写入。
+# 只有这些专科存在跨轮写确认；闲聊或指南中的"可以"不应延续成业务写入。
 _WRITE_FLOWS = frozenset({"fridge_status", "meals", "profile", "meal_plan", "nutrition"})
 
 
@@ -97,10 +103,10 @@ def rule_route(message: str, previous_workflow: str = "") -> Intent | None:
     # 确认短句本身没有业务词，必须借上轮工作流回到原专科，后续由 checkpoint 处理真实确认。
     if previous_workflow in _WRITE_FLOWS and _ACK.match(ack):
         return previous_workflow  # type: ignore[return-value]
-    # 用户质疑冰箱改删是否成功时仍留在冰箱链，避免“没加”被当成新的指南问题。
-    if previous_workflow == "fridge_status" and re.search(r"(没删|没加|没改|没有删|没有加)", text):
-        return "fridge_status"
-    # 安全和固定入口优先于一切业务关键词，防止“给我开药并记一餐”误入记餐。
+    # 用户质疑上一轮改删是否成功时仍留在原写流程，避免"没变啊"被判成营养或闲聊。
+    if previous_workflow in _WRITE_FLOWS and _CONTRADICTION.search(text):
+        return previous_workflow  # type: ignore[return-value]
+    # 安全和固定入口优先于一切业务关键词，防止"给我开药并记一餐"误入记餐。
     if _MEDICAL.search(text):
         return "refuse_or_handoff"
     if is_chitchat(text):
@@ -125,7 +131,7 @@ def rule_route(message: str, previous_workflow: str = "") -> Intent | None:
         return "fridge_status"
     if _GUIDE.search(text):
         return "guide"
-    # None 是明确的“规则证据不足”信号，调用方不能把它当成闲聊。
+    # None 是明确的"规则证据不足"信号，调用方不能把它当成闲聊。
     return None
 
 
@@ -160,6 +166,11 @@ def _hard_route(message: str, previous_workflow: str = "") -> Intent | None:
     intent = rule_route(message, previous_workflow)
     if intent in {"refuse_or_handoff", "chitchat", "label"}:
         return intent
+    # 档案体重变化和写流程质疑句由确定性规则锁定专科，不能被 BERT 判成营养。
+    if intent == "profile":
+        return "profile"
+    if previous_workflow in _WRITE_FLOWS and _CONTRADICTION.search(message or ""):
+        return previous_workflow  # type: ignore[return-value]
     if not (message or "").strip():
         return "guide"
     ack = re.sub(r"[\s，。！？、,.!?~～]", "", (message or "").strip())
@@ -193,7 +204,12 @@ def resolve_intent(
                 return previous  # type: ignore[return-value]
             return intent  # type: ignore[return-value]
         # 模型包可用但预测不足时不再重复跑规则，直接进入语义分类兜底。
-        return llm_route(message, previous)
+        # 与下面无 BERT 分支保持一致：写流程中的跟进句不能被模型判成医疗而跳分支。
+        decided = llm_route(message, previous)
+        if decided == "refuse_or_handoff" and previous in _WRITE_FLOWS and not _MEDICAL.search(message or ""):
+            return previous  # type: ignore[return-value]
+        return decided
+
     # 没有本地模型时才使用完整关键词优先级，再以 LLM 处理未命中语句。
     intent = rule_route(message, previous) or llm_route(message, previous)
     # 记餐进行中的口误不能被模型判成求医，除非本句真有医疗词。

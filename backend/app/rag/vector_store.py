@@ -19,6 +19,7 @@ from langchain_ollama import OllamaEmbeddings
 from app.core.config import get_settings
 from app.llm.trace import observe_span, set_span_output
 
+# 双重检查锁保护向量库单例的并发初始化
 _lock = threading.Lock()
 
 

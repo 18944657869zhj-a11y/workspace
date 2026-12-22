@@ -33,6 +33,7 @@ def replace_parents(source: str, parents: Iterable[ParentChunk]) -> int:
 
 def get_parents(ids: Iterable[str]) -> dict[str, dict[str, Any]]:
     """按父块 id 批量取回；查不到的 id 直接缺席，调用方需兜底用子块正文。"""
+    # 去重保序，避免同一父块 id 在批量 IN 查询里重复出现
     wanted = list(dict.fromkeys(ids))
     if not wanted:
         return {}

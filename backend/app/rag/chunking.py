@@ -21,6 +21,7 @@ from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharac
 # 标题层级由浅到深；拼章节路径时也按这个顺序取
 HEADERS_TO_SPLIT_ON = [("#", "h1"), ("##", "h2"), ("###", "h3"), ("####", "h4")]
 SECTION_SEP = " › "
+# 子块窗口：500 字 + 50 字重叠，保持语义聚焦且跨窗口不丢上下文
 CHILD_SIZE = 500
 CHILD_OVERLAP = 50
 _MAX_TABLE_CHARS = 4000  # 单表上限：再大就按整行切并重复表头，绝不切在单元格中间

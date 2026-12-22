@@ -20,4 +20,5 @@ def daily_recipe(
     day: date | None = Query(None, alias="date", description="YYYY-MM-DD，缺省为今天"),
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # Query 别名 date 与 Python 关键字 date 冲突，故参数名用 day；未指定时取今天
     return success(ShiyunService().for_day(day or date.today()))

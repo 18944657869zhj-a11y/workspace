@@ -2,6 +2,7 @@
 
 流式版本（stream_*）把「查历史 → 算缺口 → 检索指南 → 生成」拆成真实阶段：
 每个 stage 事件对应一次真执行，前端不再靠定时器假装进度。
+提示词常量与内联 prompt 保持原样。
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from app.modules.kitchen.recipe_flow import (
 from app.modules.kitchen.schemas import CookingStepsOut, DishReplaceOut
 from app.modules.nutrition.service import NutritionService
 
+# 盲盒题库：本地静态池，随机抽题不依赖模型
 _BLIND_BOX_POOL = [
     {"name": "番茄牛腩", "emoji": "🍅"},
     {"name": "香菇滑鸡", "emoji": "🍄"},
@@ -43,11 +45,13 @@ _BLIND_BOX_POOL = [
     {"name": "玉米胡萝卜炖排骨", "emoji": "🌽"},
 ]
 
+# 烹饪流程专科提示词
 _COOKING_RULES = (
     "你是专业厨师，生成清晰可跟做的分步烹饪流程，每步简短口语化。"
     "字段：dish、prep、steps[{text,minutes,tip}]、total_minutes。"
 )
 
+# 换一换专科提示词：拼接通用膳食指南 GUIDE，并限制不能与原菜或同餐已有菜重名
 _REPLACE_RULES = (
     "你是营养师和厨师。" + GUIDE
     + "只换一道菜：同一餐次下给一个替代菜，不能和原菜或已有菜品重名。"
@@ -64,6 +68,7 @@ def _stream_json(system: str, user: str, fallback: dict[str, Any]) -> Iterator[d
             yield delta_event(piece)
         data = parse_json(buffer)
     except Exception:  # noqa: BLE001
+        # 生成中断或 JSON 解析失败时推送提示并回落到示例结果，前端仍收得到 result 事件
         yield delta_event("（生成中断，已切换示例结果）")
         data = fallback
     yield result_event(data)
@@ -85,6 +90,7 @@ class KitchenService:
         if self.session is None:
             raise AppException("缺少数据库会话", code=50000, status_code=500)
         items = FridgeService(self.session).list_with_expiry(user_id=user_id)["items"]
+        # 只取食材类且状态为过期/临期/快临期，排除剩菜
         urgent = [
             i["name"]
             for i in items
@@ -92,6 +98,7 @@ class KitchenService:
             and i["state"] in ("expired", "expiring", "soon")
         ]
         if not urgent:
+            # 没有临期食材时直接返回空结果，不调用模型
             return {
                 "recipes": [],
                 "tip": "冰箱里暂时没有临期食材，继续保持！",
@@ -102,6 +109,7 @@ class KitchenService:
         ctx = build_recipe_context(
             self.session, user_id, meal_type="dinner", ingredients=ingredients
         )
+        # 清库存固定按晚餐 2 人 2 道菜生成
         data = suggest_recipes_sync(
             user_id=user_id,
             meal_type="dinner",
@@ -125,6 +133,7 @@ class KitchenService:
         dishes: int = 3,
     ) -> AsyncIterator[dict[str, Any]]:
         """SSE 入口：组装上下文后走 recipe_flow。"""
+        # cook 模式不需要查冰箱和历史，直接把用户手上的食材当上下文
         if mode == "cook":
             ctx = RecipeContext(fridge_text=ingredients or "（用户没指定，按家常菜搭配）")
         else:
@@ -155,6 +164,7 @@ class KitchenService:
         reason: str = "",
     ) -> dict[str, Any]:
         """单道菜换一换：一次结构化调用，返回替换后的那道菜。"""
+        # avoid 传同餐已有菜名，提示词据此避免重样
         user = (
             f"原菜：{dish_name}（食材：{ingredients or '未提供'}）\n"
             f"餐次：{meal_type}\n"
@@ -169,6 +179,7 @@ class KitchenService:
         self, dish_name: str, ingredients: str, user_id: int
     ) -> Iterator[dict[str, Any]]:
         """烹饪流程：modules 查库拼上下文 → 流式生成步骤。"""
+        # 每个 stage 事件都对应一次真实的查库/检索，前端据此展示真实进度
         with session_scope() as session:
             yield stage_event("收集整理食材信息")
             stock = FridgeService(session).recipe_stock_text(user_id)
@@ -185,11 +196,13 @@ class KitchenService:
             yield stage_event("制作菜谱")
             guide = guide_text(f"{dish_name} 少油少盐 烹饪")
 
+        # 用户没给食材时回落冰箱库存文本；其余上下文作为背景补充
         user = (
             f"教我做「{dish_name}」。现有食材：{ingredients or stock}。"
             f"家里常备：{'、'.join(cookable) or '暂无记录'}。"
             f"今天还缺：{'、'.join(gaps) or '基本达标'}。\n\n膳食指南参考：\n{guide}"
         )
+        # 生成失败时的静态示例步骤，保证 SSE 仍以 result 事件收尾
         fallback = {
             "dish": dish_name,
             "prep": ["食材洗净切好", "备好调味料"],
@@ -236,6 +249,7 @@ class KitchenService:
     ) -> dict[str, Any]:
         """拍配料表/营养成分表 → 5 节点安全工作流（含过敏原硬拦截）。"""
         try:
+            # 把用户过敏原/忌口与内存添加剂词典一并交给标签检查流程
             return run_label_check(
                 image_bytes,
                 user_allergens=user_allergens or [],
@@ -252,6 +266,7 @@ class KitchenService:
         return {
             "name": pick["name"],
             "emoji": pick["emoji"],
+            # 稀有度纯属趣味效果，与菜品本身无关
             "rarity": random.choice(["N", "R", "SR", "SSR"]),
             "reason": f"恭喜抽中「{pick['name']}」！均衡膳食的好选择～",
             "calories": 300,

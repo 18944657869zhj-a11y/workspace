@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from app.llm.chat import get_chat_model, get_fast_chat_model, get_vision_model
 from app.llm.trace import trace_config
 
+# 这些轻量特征走本机 Ollama 小模型（快、省云端额度）；其余走 DashScope 主模型
 _FAST_FEATURES = frozenset({"assistant_rewrite", "assistant"})
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ def parse_json(text: str) -> dict[str, Any]:
     fenced = re.search(r"```(?:json)?\s*(.+?)\s*```", text, re.DOTALL)
     if fenced:
         text = fenced.group(1)
+    # 截掉前后多余说明，只保留第一个 { 到最后一个 } 之间的 JSON 主体
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1:
         raise ValueError(f"LLM 输出不是 JSON：{text[:200]}")

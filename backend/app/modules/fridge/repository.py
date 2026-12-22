@@ -1,4 +1,8 @@
-"""冰箱数据访问：只碰 session，不含业务判断。"""
+"""冰箱数据访问：只碰 session，不含业务判断。
+
+所有写语句在 user_id 非 None 时都带归属条件，防止越权改删；删除统一走
+is_deleted + deleted_at 软删，restore_many 按同一组 id 恢复。
+"""
 
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ class FridgeRepository:
         shelf_life_days: int | None = None,
         user_id: int | None = None,
     ) -> int:
+        # flush 后即可拿到自增主键 id，返回给上层构造响应
         row = FridgeRow(
             user_id=user_id,
             name=name,
@@ -59,6 +64,7 @@ class FridgeRepository:
         if user_id is not None:
             stmt = stmt.where(FridgeRow.user_id == user_id)
         result = self.session.execute(stmt.values(**values))
+        # 返回 rowcount，上层据此判断是否真的更新了记录
         return result.rowcount
 
     def soft_delete(self, item_id: int, user_id: int | None = None) -> int:
@@ -76,6 +82,7 @@ class FridgeRepository:
         return result.rowcount
 
     def restore_many(self, item_ids: list[int], user_id: int | None = None) -> int:
+        # 只恢复已软删的行，清掉 deleted_at 供回滚与「撤销删除」使用
         stmt = update(FridgeRow).where(FridgeRow.id.in_(item_ids), FridgeRow.is_deleted.is_(True))
         if user_id is not None:
             stmt = stmt.where(FridgeRow.user_id == user_id)
@@ -85,6 +92,7 @@ class FridgeRepository:
 
 def to_dict(row: FridgeRow) -> dict[str, Any]:
     """ORM → 普通 dict（时间统一转 ISO 字符串）。"""
+    # 新增列用 getattr 带默认值，兼容老库尚未补列的场景
     return {
         "id": row.id,
         "name": row.name,

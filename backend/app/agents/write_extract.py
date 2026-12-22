@@ -12,6 +12,7 @@ from app.agents.write_detect import (
     _ADD_VERBS,
     _MEAL_NOT_LOG,
     WriteExtract,
+    is_bare_ingredient,
     write_action,
 )
 from app.domain.ingredient_catalog import find_ingredient
@@ -148,7 +149,7 @@ def _clean_add_name(raw: str) -> str:
 
 
 def fridge_add_name(text: str) -> str:
-    """从本轮添加句取食材名；跟进句没名字时，回看前文「有牛奶吗」。"""
+    """从本轮添加句取食材名；跟进句没名字时，回看前文「有牛奶吗」和裸食材名。"""
     blob = (text or "").strip()
     if not blob:
         return ""
@@ -164,7 +165,27 @@ def fridge_add_name(text: str) -> str:
         token = _clean_add_name(match.group(1))
         if token:
             asked = token
-    return asked
+    if asked:
+        return asked
+    # 多轮补答（「蛋糕」「你先加进去」「1个，明天到期」）回看各行，取最近的裸食材名。
+    for line in reversed(blob.splitlines()):
+        candidate = _bare_name_in_line(line)
+        if candidate:
+            return candidate
+    return ""
+
+
+def _bare_name_in_line(line: str) -> str:
+    # 去掉「新增食材：」等摘要前缀后按标点切段；数量、日期等字段段不作为食材名。
+    text = re.sub(r"^(?:新增|添加|写入|录入)?(?:食材|物品|食物)?[：:]\s*", "", (line or "").strip())
+    for part in re.split(r"[，,；;。]", text):
+        token = _clean_add_name(part)
+        if not token or not is_bare_ingredient(token):
+            continue
+        if re.search(r"(数量|到期|保质|过期|\d)", token):
+            continue
+        return token
+    return ""
 
 
 def match_fridge_item(items: list[dict[str, Any]], text: str, name: str = "") -> dict[str, Any] | None:
@@ -343,6 +364,36 @@ def match_plan_item(
     return None
 
 
+# 相对体重变化：胖了两斤 / 瘦了 1 公斤；1 斤按 0.5kg 换算，当前基础体重从实时档案读取。
+_WEIGHT_GAIN = re.compile(
+    r"(?:胖了|长胖了?|变胖了?|涨了|增重|增加了?|重了)\s*(\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*(公斤|kg|KG|千克|斤)?"
+)
+_WEIGHT_LOSS = re.compile(
+    r"(?:瘦了|变瘦了?|轻了|减重|减少了?|掉了)\s*(\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*(公斤|kg|KG|千克|斤)?"
+)
+_CN_WEIGHT = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "半": 0.5}
+
+
+def relative_weight_kg(text: str) -> float | None:
+    """从「胖了两斤/瘦了1公斤」取体重增量（kg，增为正减为负），未提及返回 None。"""
+    blob = text or ""
+    for pattern, sign in ((_WEIGHT_GAIN, 1.0), (_WEIGHT_LOSS, -1.0)):
+        match = pattern.search(blob)
+        if not match:
+            continue
+        raw, unit = match.group(1), match.group(2) or "斤"
+        try:
+            amount = float(raw)
+        except ValueError:
+            amount = _CN_WEIGHT.get(raw)
+        if amount is None:
+            continue
+        # 中文口语默认斤；只有明确公斤/kg/千克才按 1:1 的 kg 折算。
+        factor = 1.0 if unit in {"公斤", "kg", "KG", "千克"} else 0.5
+        return sign * amount * factor
+    return None
+
+
 def _iso_date(text: str) -> str:
     # 仅抽取完整 ISO 日期，其它中文日期由 _parse_day 显式处理。
     found = re.search(r"(\d{4}-\d{2}-\d{2})", text or "")
@@ -474,11 +525,12 @@ def fill_meal_weights(foods: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return filled
 
 
-def rule_extract(intent: str, text: str) -> dict[str, Any]:
+def rule_extract(intent: str, text: str, forced_action: str = "") -> dict[str, Any]:
     # 先构造完整空模型，保证后续合并和调用方读取每个字段时都有稳定默认值。
     data = WriteExtract().model_dump()
     blob = text or ""
-    action = write_action(intent, blob)
+    # 专科 guarded 工具显式指定动作时以它为准，避免补答句里没有动词而无法抽取字段。
+    action = forced_action or write_action(intent, blob)
     data["action"] = action
     if intent == "fridge_status":
         if action == "update_fridge_item":
@@ -491,7 +543,8 @@ def rule_extract(intent: str, text: str) -> dict[str, Any]:
                 if loc in blob:
                     data["location"] = loc
         elif action == "add_fridge_item":
-            data["name"] = fridge_add_name(blob)
+            # 纯食材名整句就是名字；「加个X」才走动词后取词，避免依赖 LLM 补抽取。
+            data["name"] = blob if is_bare_ingredient(blob) else fridge_add_name(blob)
             # 只有明确谈保质期/到期时才把相对日期当作到期日，减少无关日期的误抽取。
             data["expiry_date"] = _parse_expiry(blob) if re.search(r"(保质期|到期|过期)", blob) else ""
             qty = re.search(r"(\d+\s*(?:个|份|克|g|盒|袋|瓶))", blob)

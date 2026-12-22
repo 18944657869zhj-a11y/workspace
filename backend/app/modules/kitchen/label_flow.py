@@ -3,6 +3,9 @@
 extract(视觉抽取) -> normalize(国标词典归一 + 复合配料极性展开) -> allergen(过敏原/忌口硬拦截)
   |-- 命中严格禁忌 -> END（直接红色高危警示，不让模型自由发挥）
   |-- 未命中       -> evaluate(糖盐钠阈值分级) -> explain(通俗解读与辣评) -> END
+
+关键安全设计：过敏原命中时由程序直接生成最严结论并短路图，不交给 LLM 改写；
+explain 节点只允许基于既定 verdict/score 做通俗表述。提示词保持原样。
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from app.llm.json import invoke_structured, invoke_vision_json
 
 
 class LabelExplainOut(BaseModel):
+    # 仅用于让模型产出通俗解读，verdict/score 由规则节点决定，禁止模型更改
     summary: str = Field(default="", description="60 字内总结+辣评")
     advice: str = Field(default="", description="40 字内购买建议")
 
@@ -37,6 +41,7 @@ ALLERGEN_ALIASES: dict[str, tuple[str, ...]] = {
     "芝麻": ("芝麻", "白芝麻", "黑芝麻", "芝麻酱", "香油", "麻油"),
 }
 
+# 否定声明正则：用于识别「不含 / 无添加 / 零添加」等极性词，避免误报过敏
 _NEGATIVE_PATTERNS = re.compile(r"(不含|无添加|零|0\s*添加|不含有)")
 
 # 分级阈值：糖/钠的低含量界限取自 GB 28050-2011 附录 C 表 C.1；
@@ -47,6 +52,8 @@ _PROTEIN_HIGH = 12.0  # 高或富含蛋白质，g/100g
 
 
 class LabelState(TypedDict, total=False):
+    """LangGraph 共享状态：从图片输入到最终 result 逐节点累积。"""
+
     image_bytes: bytes
     user_allergens: list[str]
     user_avoid: list[str]
@@ -79,10 +86,12 @@ def expand_compound_ingredients(raw_list: list[str]) -> list[str]:
         # 整条就是否定声明，直接忽略
         if _NEGATIVE_PATTERNS.search(item) and "含" in item and not re.search(r"[（(]", item):
             continue
+        # 去掉括号附注得到主配料名，再逐个展开正极性括号内容
         main_part = re.sub(r"[（(][^）)]*[）)]", "", item).strip()
         if main_part:
             expanded.append(main_part)
         for inner in re.findall(r"[（(]([^）)]+)[）)]", item):
+            # 括号里是否定声明（如「不含乳制品」）时跳过，防止误报过敏
             if _NEGATIVE_PATTERNS.search(inner):
                 continue
             cleaned = re.sub(r"^(含有|含|添加|以|及)", "", inner).strip()
@@ -95,6 +104,7 @@ def expand_compound_ingredients(raw_list: list[str]) -> list[str]:
 
 
 def _match_allergens(expanded: list[str], user_allergens: list[str]) -> list[dict[str, str]]:
+    # 用标准词别名表逐一子串匹配展开后的配料，seen 避免同一过敏原+配料重复上报
     hits: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for ua in user_allergens:
@@ -118,6 +128,7 @@ def _match_allergens(expanded: list[str], user_allergens: list[str]) -> list[dic
 
 
 def _extract_node(state: LabelState) -> LabelState:
+    # 节点 1：视觉模型只做客观抽取，不评价；结果存 raw_extract 供后续节点使用
     data = invoke_vision_json(
         "你是食品包装信息抽取助手。只做客观抽取，不做主观评价。"
         "从图片中提取配料表（按出现顺序）、营养成分表（换算或标注每100g数值）。"
@@ -137,6 +148,7 @@ def _extract_node(state: LabelState) -> LabelState:
 
 
 def _normalize_node(state: LabelState) -> LabelState:
+    # 节点 2：展开复合配料并查内存添加剂词典，position 是展开后配料序号（从 1 开始）
     expanded = expand_compound_ingredients(state.get("ingredients", []))
     repo = state.get("additive_repo")
     additives: list[dict[str, Any]] = []
@@ -153,6 +165,7 @@ def _normalize_node(state: LabelState) -> LabelState:
 
 
 def _allergen_node(state: LabelState) -> LabelState:
+    # 节点 3：过敏原硬拦截——命中个人过敏原即短路，直接给最高危结论
     expanded = state.get("expanded_ingredients", [])
     allergen_hits = _match_allergens(expanded, state.get("user_allergens", []))
     avoid_hits: list[str] = []
@@ -161,9 +174,11 @@ def _allergen_node(state: LabelState) -> LabelState:
         if av_c and any(av_c in ing for ing in expanded):
             avoid_hits.append(av_c)
 
+    # 只有过敏原触发硬拦截，忌口只扣分不短路
     blocked = len(allergen_hits) > 0
     if blocked:
         names = "、".join(f"{h['allergen']}（配料含「{h['matched_ingredient']}」）" for h in allergen_hits)
+        # 拦截结果由程序写死，禁止模型自由发挥弱化风险
         result = {
             "verdict": "避雷",
             "score": 1,
@@ -189,6 +204,7 @@ def _allergen_node(state: LabelState) -> LabelState:
 
 
 def _evaluate_node(state: LabelState) -> LabelState:
+    # 节点 4：纯规则打分（满分 10），按忌口、钠/糖/蛋白/脂肪、添加剂等级加减分
     nut = state.get("nutrition_per_100g", {})
     risks: list[dict[str, str]] = []
     good_points: list[str] = []
@@ -227,6 +243,7 @@ def _evaluate_node(state: LabelState) -> LabelState:
     for a in high_add:
         risks.append({"name": a["name"], "level": "高", "reason": f"{a['category']}（配料第{a['position']}位），建议尽量避开"})
         score -= 2
+    # 中风险添加剂最多列 3 条，避免风险列表过长
     for a in mid_add[:3]:
         risks.append({"name": a["name"], "level": "中", "reason": f"{a['category']}，适量即可"})
         score -= 1
@@ -235,11 +252,13 @@ def _evaluate_node(state: LabelState) -> LabelState:
         good_points.append("未检出高/中风险食品添加剂")
 
     score = max(1, min(10, score))
+    # 有高风险添加剂时即使分数够也不能评「推荐」
     verdict = "推荐" if score >= 8 and not high_add else ("谨慎" if score >= 5 else "避雷")
     return {**state, "rule_risks": risks, "good_points": good_points, "score": score, "verdict": verdict}
 
 
 def _explain_node(state: LabelState) -> LabelState:
+    # 节点 5：模型只做通俗解读，score/verdict 已由规则锁定；模型失败时仍返回规则文案
     summary = f"综合评分 {state['score']}/10（{state['verdict']}）。"
     advice = "配料表整体可控，注意适量食用。" if state["verdict"] == "推荐" else "存在高糖/高钠或添加剂风险，建议控制频次与份量。"
 
@@ -278,10 +297,12 @@ def _explain_node(state: LabelState) -> LabelState:
 
 
 def _route_after_allergen(state: LabelState) -> str:
+    # 条件边：被过敏原拦截直接 END，否则进入规则评分
     return END if state.get("blocked") else "evaluate"
 
 
 def build_label_graph() -> Any:
+    # 组装 5 节点图：allergen 后接条件边，短路高危路径
     g = StateGraph(LabelState)
     g.add_node("extract", _extract_node)
     g.add_node("normalize", _normalize_node)
@@ -298,6 +319,7 @@ def build_label_graph() -> Any:
     return g.compile()
 
 
+# 编译一次并复用，避免每次请求重复构图
 _label_graph = build_label_graph()
 
 
@@ -307,6 +329,7 @@ def run_label_check(
     user_avoid: list[str] | None = None,
     additive_repo: Any = None,
 ) -> dict[str, Any]:
+    # 入口：注入图片、个人档案与添加剂词典，返回终节点的 result 字典
     out = _label_graph.invoke({
         "image_bytes": image_bytes,
         "user_allergens": user_allergens or [],

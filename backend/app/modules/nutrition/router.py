@@ -1,4 +1,7 @@
-"""营养汇总、趋势与周报接口。"""
+"""营养汇总、趋势与周报接口。
+
+所有端点经 get_current_user 鉴权并以 user.id 隔离数据；周报生成后单独开事务落库。
+"""
 
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ def nutrition_summary(user: UserRow = Depends(get_current_user)) -> dict[str, An
 
 @router.get("/api/nutrition/advice", summary="今日膳食改进建议")
 def nutrition_advice(user: UserRow = Depends(get_current_user)) -> dict[str, Any]:
+    # 先算汇总再在事务外生成建议（纯函数不占数据库连接）
     with session_scope() as session:
         summary = NutritionService(session).today_summary(user_id=user.id)
     return success(build_advice(summary))
@@ -45,6 +49,7 @@ def nutrition_weekly_report(user: UserRow = Depends(get_current_user)) -> dict[s
     with session_scope() as session:
         trend_data = NutritionService(session).trend(user_id=user.id, days=7)
     report = build_weekly_report(trend_data)
+    # 近 7 天含今天共 7 天，起点为今天减 6 天
     end_d = date.today()
     start_d = end_d - timedelta(days=6)
     with session_scope() as session:

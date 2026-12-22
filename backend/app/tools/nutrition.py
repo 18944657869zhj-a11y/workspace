@@ -1,4 +1,8 @@
-"""营养工具：今日汇总、趋势、指南片段、保存周报。"""
+"""营养工具：今日汇总、趋势、指南片段、保存周报。
+
+前三个是只读查询，save_weekly_report 会落库周报；所有工具都闭包绑定 user_id，
+避免模型通过参数越权读写他人营养数据。
+"""
 
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ def nutrition_tools(session: Session, user_id: int) -> list[BaseTool]:
     @tool
     def nutrition_advice() -> str:
         """检索今日营养缺口对应的指南片段，不生成建议正文。"""
+        # 先算今日汇总，再据此检索对应缺口的事实片段，不直接下结论
         summary = NutritionService(session).today_summary(user_id=user_id)
         return json_tool(advice_facts(summary))
 
@@ -33,6 +38,7 @@ def nutrition_tools(session: Session, user_id: int) -> list[BaseTool]:
         """生成并保存近 7 天营养周报。写入前需用户确认。"""
         trend_data = NutritionService(session).trend(user_id=user_id, days=7)
         report = build_weekly_report(trend_data)
+        # 近 7 天含今天共 7 天，起点为今天减 6 天
         end_d = date.today()
         start_d = end_d - timedelta(days=6)
         NutritionService(session).save_weekly_report(user_id, start_d, end_d, report)

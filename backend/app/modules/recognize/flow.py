@@ -1,4 +1,8 @@
-"""recognize：拍照/手填 → 识别食材 → 匹配营养表 → 克重换算 → 结构化结果。"""
+"""recognize：拍照/手填 → 识别食材 → 匹配营养表 → 克重换算 → 结构化结果。
+
+以 RecognizeState 串联识别、匹配、换算三个阶段：先整名精确匹配，失败再按菜名子串拆分，
+仍未命中的食材记为 unmatched_names 且不参与营养汇总；拍照与手填共用同一套装配逻辑。
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,8 @@ from app.modules.recognize.vision import RecognizedFood, VisionClient
 
 
 class MatchedItem(BaseModel):
+    """一个匹配到食材库（或未匹配）的食物条目及其换算后营养。"""
+
     name: str
     category: str | None                       # None = 未匹配到食材库
     weight_g: float
@@ -23,6 +29,8 @@ class MatchedItem(BaseModel):
 
 
 class RecognizeResult(BaseModel):
+    """拍照与手填最终统一产出的识别结果。"""
+
     meal_type: str = "lunch"
     people_count: int = 1
     foods: list[MatchedItem]
@@ -34,6 +42,8 @@ class RecognizeResult(BaseModel):
 
 
 class RecognizeState(TypedDict):
+    """识别流水线共享状态：从图片/手填输入逐步累积到汇总。"""
+
     image_bytes: bytes
     mime_type: str
     recognized: list[RecognizedFood]
@@ -44,6 +54,7 @@ class RecognizeState(TypedDict):
 
 
 def _initial_state(image_bytes: bytes, mime_type: str) -> RecognizeState:
+    # 手填入口传空 bytes 与占位 mime，只复用后续匹配/换算阶段
     return {
         "image_bytes": image_bytes,
         "mime_type": mime_type,
@@ -70,15 +81,18 @@ def _split_dish(name: str, repo: Any) -> list[Ingredient]:
     模型按 prompt 直接返回基础食材时不会走到这里，无需更复杂的 NLP。
     """
     hits: list[Ingredient] = []
+    # 长名优先，避免「番茄」先命中后漏掉「番茄酱」等更具体食材
     for ing in sorted(repo.all(), key=lambda i: len(i.name), reverse=True):
         if ing in hits:
             continue
+        # 至少 2 字才做子串匹配，防止单字误命中
         if any(len(t) >= 2 and t in name for t in (ing.name, *ing.aliases)):
             hits.append(ing)
     return hits
 
 
 def _match(state: RecognizeState, repo: Any) -> RecognizeState:
+    """把识别出的食物逐项匹配食材库，未命中记入 unmatched_names。"""
     matched: list[MatchedItem] = []
     unmatched: list[str] = []
     for food in state["recognized"]:
@@ -111,6 +125,7 @@ def _match(state: RecognizeState, repo: Any) -> RecognizeState:
                     )
                 )
             continue
+        # 拆分也无果：保留条目供前端展示，但 category/ingredient 为 None
         matched.append(
             MatchedItem(
                 name=food.name,
@@ -126,6 +141,7 @@ def _match(state: RecognizeState, repo: Any) -> RecognizeState:
 
 
 def _calc(state: RecognizeState) -> RecognizeState:
+    # 按 per_100g 营养表与实际克重换算，未匹配项原样保留不参与汇总
     facts: list[NutritionFacts] = []
     items: list[MatchedItem] = []
     for item in state["matched_items"]:
@@ -155,6 +171,7 @@ def _comment(summary: NutritionFacts, matched_count: int, unmatched: list[str]) 
         f"本餐识别到 {matched_count} 种食材，热量约 {round(summary.calories)} kcal，"
         f"蛋白质 {summary.protein_g:.1f}g、膳食纤维 {summary.fiber_g:.1f}g。"
     )
+    # 纤维 <5g 提示补蔬菜，蛋白 ≥20g 肯定搭配
     if summary.fiber_g < 5:
         text += "蔬菜偏少，建议再加一份绿叶菜。"
     elif summary.protein_g >= 20:
@@ -186,6 +203,7 @@ def _manual_to_foods(items: list[Any]) -> list[RecognizedFood]:
     foods: list[RecognizedFood] = []
     for item in items:
         note = f"{item.quantity}{item.unit}".strip()
+        # 食材列表用常见分隔符拆开，克重均摊到每个子食材
         parts = [p for p in re.split(r"[、,，;；/／\s]+", item.ingredients) if p]
         if not parts:
             foods.append(
@@ -223,6 +241,7 @@ def recognize_image(
     """功能入口：一张图 → 识别 + 匹配 + 换算 + 汇总。"""
     state = _recognize(_initial_state(image_bytes, mime_type), vision or VisionClient())
     final = _run_match_calc(state, repo)
+    # 识别失败且没有任何匹配项时才抛错，部分命中仍返回结果
     if final["error"] and not final["matched_items"]:
         raise RuntimeError(final["error"])
     return _to_result(final, meal_type, people_count)

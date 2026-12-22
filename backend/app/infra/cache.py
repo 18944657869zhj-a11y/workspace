@@ -16,10 +16,13 @@ from app.core.logging import get_logger
 
 logger = get_logger("cache")
 
+# 进程内降级缓存：key -> (单调过期时间戳, JSON 字符串)
 _lock = threading.Lock()
 _mem_cache: dict[str, tuple[float, str]] = {}
+# 进程内限流窗口：key -> 请求时间戳队列
 _mem_rate: dict[str, deque[float]] = {}
 _redis_client: Any = None
+# 只探测一次 Redis 可用性，避免每次缓存操作都重连
 _redis_checked = False
 
 
@@ -52,6 +55,7 @@ def cache_get(key: str) -> Any | None:
             return json.loads(raw) if raw is not None else None
         except Exception:  # noqa: BLE001
             pass
+    # Redis 读失败也静默降级到进程内缓存，不因缓存故障影响主业务
     now = time.monotonic()
     with _lock:
         entry = _mem_cache.get(key)
@@ -105,6 +109,7 @@ def check_rate_limit(key: str, limit: int, window_sec: int = 60) -> bool:
         return True
     now = time.time()
     client = _get_redis()
+    # Redis 侧用有序集合实现滑动窗口：先删窗口外旧记录，再按当前数量判定
     if client is not None:
         try:
             pipe = client.pipeline()

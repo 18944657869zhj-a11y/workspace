@@ -1,4 +1,9 @@
-"""冰箱拍照：只返回可编辑草稿，确认前不写库。"""
+"""冰箱拍照：只返回可编辑草稿，确认前不写库。
+
+视觉模型输出 JSON 后由本模块做归一化与白名单收敛（存放方式、分类、保质天数区间），
+并把模型自认的估计字段 estimated_fields 一并返回，供前端在确认卡上标注「可修改」。
+_SYSTEM 为专科提示词，保持原样不改。
+"""
 
 from __future__ import annotations
 
@@ -22,6 +27,7 @@ _SYSTEM = (
 
 
 def _parse_date(value: Any) -> date | None:
+    # 模型可能返回 null、空串或非法日期，统一退化成 None 而不是让草稿失败
     if not value:
         return None
     try:
@@ -43,6 +49,7 @@ def recognize_fridge_drafts(image_bytes: bytes) -> dict[str, Any]:
 
     drafts: list[dict[str, Any]] = []
     for raw in data.get("items") or []:
+        # 空名称条目直接丢弃，不进草稿
         name = str(raw.get("name") or "").strip()
         if not name:
             continue
@@ -50,12 +57,15 @@ def recognize_fridge_drafts(image_bytes: bytes) -> dict[str, Any]:
             days = int(raw["shelf_life_days"]) if raw.get("shelf_life_days") is not None else None
         except (TypeError, ValueError):
             days = None
+        # 保质天数夹到 1~3650，与 FridgeItemIn 的约束保持一致
         days = max(1, min(days, 3650)) if days is not None else None
         loc = str(raw.get("location") or "冷藏")
+        # 存放位置不在白名单内时回落「冷藏」
         if loc not in ("冷藏", "冷冻", "常温"):
             loc = "冷藏"
         item_type = "leftover" if raw.get("item_type") == "leftover" else "ingredient"
         cat = str(raw.get("category") or "其他")
+        # 分类归一：剩菜强制「剩菜」，蔬菜/水果合并「蔬果」，其余非法值归「其他」
         if item_type == "leftover":
             cat = "剩菜"
         elif cat in ("蔬菜", "水果"):
@@ -64,14 +74,17 @@ def recognize_fridge_drafts(image_bytes: bytes) -> dict[str, Any]:
             cat = "其他"
         production = _parse_date(raw.get("production_date"))
         expiry = _parse_date(raw.get("expiry_date"))
+        # 未识别出到期日但有保质天数时，按生产日期（或今天）推算到期日
         if expiry is None and days is not None:
             expiry = (production or date.today()) + timedelta(days=days)
         estimated = raw.get("estimated_fields")
         if not isinstance(estimated, list):
+            # 模型没给 estimated_fields 时，按哪些字段非空反推估计项
             estimated = [
                 key for key in ("location", "category", "shelf_life_days")
                 if raw.get(key) is not None
             ]
+        # 各文本字段截断到与数据库列一致的长度上限
         drafts.append({
             "name": name[:50],
             "quantity": str(raw.get("quantity") or "1 份")[:30],

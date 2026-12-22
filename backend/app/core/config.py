@@ -72,4 +72,5 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    # 进程内只解析一次 .env 与环境变量，后续直接复用同一份 Settings
     return Settings()

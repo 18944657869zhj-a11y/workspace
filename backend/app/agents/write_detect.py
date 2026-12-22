@@ -32,7 +32,9 @@ _MEAL_LOG = re.compile(
 # 用户在追问「记上了没有」，仍按记餐写流程处理
 _MEAL_NOT_LOG = re.compile(r"(没看到|没有记|没记上|没记录|没有记录|记录了呀|记录了吗|记录成功了吗)")
 # 档案中的过敏、忌口和口味词可直接触发修改候选，但最终仍要有实际字段并经过确认卡。
-_PROFILE_WRITE = re.compile(r"(改成|改为|修改|更新|改档案|加上|去掉|添加|删除|过敏|忌口|口味)")
+_PROFILE_WRITE = re.compile(
+    r"(改成|改为|修改|更新|改档案|加上|去掉|添加|删除|过敏|忌口|口味|胖了|瘦了|长胖|变胖|变瘦|重了|轻了|增重|减重|涨了)"
+)
 # 方案生成/预览和保存/替换共用入口，具体动作在下面按动词组合细分。
 _PLAN_WRITE = re.compile(r"(生成|保存|换一餐|换掉)")
 # 周报必须同时出现“保存”和周报语义，单纯查看趋势不会被当成写入。
@@ -40,6 +42,14 @@ _NUTRITION_WRITE = re.compile(r"保存.{0,8}(周报|营养周报)|(周报|营养
 # 查询口吻：有什么/多少/吗。写动词同时出现时不算纯查询
 # 该正则用于抑制草稿纠偏和误弹卡，不替代各专科的正常查询能力。
 _QUERY_TURN = re.compile(r"(有什么|有哪些|有没有|怎么样|多少|临期|快坏了|吗\s*[？?]?$)")
+# 纯食材名：短词、无问句语气、无领域查询词。冰箱专科下单独说一个名字视为添加候选，
+# 弹确认卡让用户核对即可；直接回答「已记录」则是无依据的假成功。
+_BARE_INGREDIENT = re.compile(r"^[\u4e00-\u9fa5A-Za-z0-9]{1,8}$")
+# 含动作/指代/介词的整句不是裸食材名，避免「买了盒牛奶放进冰箱」被整句当成名字。
+_BARE_EXCLUDE = re.compile(
+    r"(什么|怎么|多少|有没有|哪些|如何|为什么|吗|呢|吧|啊|呀|确认|确定|好的|是的|可以|谢谢|你好|再见"
+    r"|买|放|把|给|帮|有|在|了|和|跟|请|要|这|那|我|你)"
+)
 # 只有这些意图允许进入写分类；厨房、指南等专科即使出现“加”也不会在这里获得写权限。
 _WRITE_FLOWS = frozenset({"fridge_status", "meals", "profile", "meal_plan", "nutrition"})
 # 模型可提交的落库动作严格等于共享写工具白名单，preview 等只读动作不在其中。
@@ -87,6 +97,17 @@ class WriteDecision(WriteExtract):
     write: bool = False
 
 
+def is_bare_ingredient(text: str) -> bool:
+    """纯食材名短句：无查询语气、无写动词，单独说名字时按添加候选处理。"""
+    blob = (text or "").strip()
+    if not blob or not _BARE_INGREDIENT.fullmatch(blob):
+        return False
+    if _BARE_EXCLUDE.search(blob) or _QUERY_TURN.search(blob):
+        return False
+    # 已经带明确写动词的交给 write_action 正常分流，不算裸名字
+    return not (_FRIDGE_ADD.search(blob) or _FRIDGE_DELETE.search(blob) or _FRIDGE_UPDATE.search(blob))
+
+
 def write_action(intent: str, text: str) -> str:
     """查询返回空；写操作返回动作名。分流和抽取共用这一份判定。"""
     blob = text or ""
@@ -98,6 +119,9 @@ def write_action(intent: str, text: str) -> str:
         if _FRIDGE_UPDATE.search(blob):
             return "update_fridge_item"
         if _FRIDGE_ADD.search(blob):
+            return "add_fridge_item"
+        # 纯食材名（如「青草蛋糕」）：走添加确认卡而不是让专科自由回答「已记录」。
+        if is_bare_ingredient(blob):
             return "add_fridge_item"
         return ""
     if intent == "meals":
@@ -126,6 +150,12 @@ def write_action(intent: str, text: str) -> str:
     if intent == "nutrition":
         return "save_weekly_report" if _NUTRITION_WRITE.search(blob) else ""
     return ""
+
+
+def is_ack_confirmation(text: str) -> bool:
+    """用户短确认句（确认/好的/可以…）：没有待确认卡时要明确回绝，不让模型编失败原因。"""
+    ack = re.sub(r"[\s，。！？、,.!?~～]", "", (text or "").strip())
+    return bool(re.fullmatch(r"(确定|确认|好的|是的|可以|行|嗯|ok|OK|嗯嗯)", ack))
 
 
 def is_write_turn(intent: str, text: str) -> bool:

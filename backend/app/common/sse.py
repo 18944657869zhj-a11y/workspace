@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+# 事件 type 常量，前后端按这些字符串约定解析 SSE 事件
 STAGE = "stage"
 DELTA = "delta"
 RESULT = "result"

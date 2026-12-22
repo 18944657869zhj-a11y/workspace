@@ -39,6 +39,7 @@ def _handler() -> Any | None:
 
 def trace_config(run_name: str, **metadata: Any) -> dict[str, Any]:
     """Runnable 的 config 片段；没启用时是空 dict，直接展开也不影响调用。"""
+    # 未启用 Langfuse 时返回空 dict，调用方 config=trace_config(...) 无需分支判断
     handler = _handler()
     if handler is None:
         return {}

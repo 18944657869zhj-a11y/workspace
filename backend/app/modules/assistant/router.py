@@ -1,3 +1,9 @@
+"""健康助手 HTTP 路由：普通/SSE 流式对话、写操作确认、会话增删改查。
+
+所有端点都经 get_current_user 取 JWT 身份，user_id 贯穿限流、会话隔离和 checkpoint 键；
+业务全部委托给 AssistantService，这里只做参数解包、SSE 事件封装和错误兜底。
+"""
+
 from __future__ import annotations
 
 from collections.abc import AsyncIterable
@@ -19,6 +25,7 @@ router = APIRouter(tags=["健康助手"])
 
 
 def _checkpointer(request: Request) -> Any:
+    # checkpointer 在应用启动时挂到 app.state，LangGraph 用它持久化 interrupt 与图状态
     return getattr(request.app.state, "checkpointer", None)
 
 
@@ -28,14 +35,17 @@ async def assistant_chat(
     request: Request,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 按用户维度做 LLM 频率限制，防止助手接口被刷
     enforce_llm_rate_limit(user.id, "assistant")
     with session_scope() as session:
+        # 去掉首尾空白后再交给服务层，避免空白消息进入历史与摘要
         data = await AssistantService(session, _checkpointer(request)).chat(
             user_id=user.id,
             message=payload.message.strip(),
             forced_intent=payload.intent,
             session_id=payload.session_id,
         )
+    # 可能被 interrupt 打断返回 interrupted=True，由前端弹确认卡
     return success(data)
 
 
@@ -52,6 +62,7 @@ async def assistant_chat_stream(
     enforce_llm_rate_limit(user.id, "assistant")
     checkpointer = _checkpointer(request)
     message = payload.message.strip()
+    # 流式响应前先在一个短事务里确定会话 id，保证后续流式事件都带同一个 session_id
     with session_scope() as session:
         sid = AssistantService(session, checkpointer)._ensure_session(user.id, payload.session_id).id
 
@@ -63,8 +74,10 @@ async def assistant_chat_stream(
                 forced_intent=payload.intent,
                 session_id=sid,
             ):
+                # SSE 的 event 名取事件里的 type（delta / interrupt / result / done），缺省为 message
                 yield ServerSentEvent(data=event, event=str(event.get("type") or "message"))
     except Exception as exc:  # noqa: BLE001
+        # 流已开始后不能抛 HTTP 异常，只能以 error 事件告知前端
         err = error_event(str(exc))
         yield ServerSentEvent(data=err, event="error")
 
@@ -77,6 +90,7 @@ async def assistant_chat_resume(
 ) -> dict[str, Any]:
     enforce_llm_rate_limit(user.id, "assistant")
     with session_scope() as session:
+        # decisions 经服务层归一化后恢复被 interrupt 的图，确认后才会真正落库
         data = await AssistantService(session, _checkpointer(request)).resume(
             user_id=user.id,
             session_id=payload.session_id,
@@ -112,6 +126,7 @@ async def assistant_chat_resume_stream(
 
 @router.get("/api/assistant/sessions", summary="助手会话列表")
 def list_sessions(user: UserRow = Depends(get_current_user)) -> dict[str, Any]:
+    # 只列当前用户未软删除的会话，按更新时间倒序
     with session_scope() as session:
         items = AssistantService(session).list_sessions(user.id)
     return success({"items": items})
@@ -132,6 +147,7 @@ def session_messages(
     session_id: str,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 归属校验由服务层 get_owned 完成，防止越权读他人会话
     with session_scope() as session:
         data = AssistantService(session).get_history(user.id, session_id)
     return success(data)
@@ -143,6 +159,7 @@ async def session_pending(
     request: Request,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 页面刷新后前端据此还原确认卡，pending 内含补全后的 action_requests
     with session_scope() as session:
         pending = await AssistantService(session, _checkpointer(request)).get_pending(user.id, session_id)
     return success({"pending": pending})
@@ -154,6 +171,7 @@ async def delete_session(
     request: Request,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 同时软删消息、清缓存并删除 checkpoint 线程，避免旧 interrupt 残留
     with session_scope() as session:
         await AssistantService(session, _checkpointer(request)).delete_session(user.id, session_id)
     return success({"session_id": session_id})

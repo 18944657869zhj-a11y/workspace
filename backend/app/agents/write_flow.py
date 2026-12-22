@@ -47,6 +47,7 @@ from app.agents.write_extract import (
     match_fridge_item,
     match_meal,
     match_plan_item,
+    relative_weight_kg,
     resolve_fridge_delete,
     rule_extract,
 )
@@ -292,17 +293,31 @@ async def prepare_write(
     user_id: int,
     cache_text: str = "",
     draft: dict[str, Any] | None = None,
+    forced_action: str = "",
 ) -> dict[str, Any]:
     # 返回结果只有两类：ask 继续收集信息，或带 interrupt 的确认卡；此函数本身绝不调用原始写工具。
     named = _tools(tools)
     # 规则先抽取确定性字段，缓存和 LLM 只能补缺，不能覆盖规则已经识别的内容。
-    extracted = rule_extract(intent, text)
+    extracted = rule_extract(intent, text, forced_action=forced_action)
     current = cache_text or text
     # 明确查询句不继承写判定缓存，避免用户改问库存/趋势时仍弹旧写卡。
     if not extracted.get("action") and not is_query_turn(current):
         extracted = _merge_extract(extracted, cached_write_decision(user_id, current))
     # 在可能的 LLM 补抽取前取当前用户事实，保证模型看到的是本次实时对象而非训练记忆。
     fridge_items, meals, plan, catalog = await _write_catalog(intent, named)
+    action = str(extracted.get("action") or "")
+    # 相对体重（胖了两斤/瘦了1公斤）用实时档案体重换算成绝对值，避免模型自行臆算。
+    if intent == "profile" and action == "patch_profile" and extracted.get("weight_kg") is None:
+        delta = relative_weight_kg(text)
+        if delta is not None:
+            current_weight = None
+            try:
+                profile = json.loads(catalog) if catalog else {}
+                current_weight = profile.get("weight_kg")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                current_weight = None
+            if isinstance(current_weight, (int, float)) and current_weight > 0:
+                extracted["weight_kg"] = round(float(current_weight) + delta, 1)
     if _needs_llm(intent, extracted, text):
         extracted = _merge_extract(extracted, await _llm_extract(intent, text, catalog))
     action = str(extracted.get("action") or "")
@@ -694,6 +709,10 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
     intent = str(state.get("intent") or state.get("active_workflow") or "")
     messages = list(state.get("messages") or [])
     current = last_user_text(messages)
+    # guarded 写工具可能已把整理好的字段放进 payload，或显式指定动作（如补答句本身没有动词）。
+    forced_action = str(state.get("forced_write_action") or "")
+    payload = str(state.get("write_payload") or "").strip()
+    effective_action = forced_action or write_action(intent, current)
     # 本轮已带食材名时只用本轮，避免上一句「添加食材吗」污染抽取；跟进句缺名字再看近几轮。
     recent = _recent_user_text(messages) or current
     # 有指代且本轮无食材名时才启用近期上下文，防止旧食物名覆盖新指令。
@@ -710,12 +729,15 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
         and fridge_delete_followup(current)
     )
     if follow_up or meal_follow or fridge_follow or (
-        write_action(intent, current) == "add_fridge_item" and not fridge_add_name(current)
+        effective_action == "add_fridge_item" and not fridge_add_name(current)
     ):
         # 只有明确跟进场景使用多行 recent，其余情况让当前原话拥有最高优先级。
         text = recent
     else:
         text = current or recent
+    # payload 是模型整理好的完整摘要（如「蛋糕，数量1个，到期日期2026-12-23」），追加为抽取文本。
+    if payload:
+        text = f"{text}\n{payload}" if text else payload
     key = write_cache_key(user_id, session_id)
     prepared = cache_get(key)
     # 缓存必须对应当前用户原话且是合法写动作，过期或其它中断留下的卡片不能复用。
@@ -727,6 +749,7 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
             user_id=user_id,
             cache_text=current,
             draft=draft,
+            forced_action=forced_action,
         )
         if prepared.get("ask"):
             saved = prepared.get("draft")

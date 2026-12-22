@@ -13,6 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+# 数据库不可用或表为空时的兜底词典路径（相对本文件向上三层到后端根目录）
 _DEFAULT_DATA_PATH = (
     Path(__file__).resolve().parents[3] / "data" / "additives" / "common_additives.json"
 )
@@ -22,6 +23,7 @@ _DEFAULT_DATA_PATH = (
 class Additive:
     """一条添加剂：名称 + 别名 + 功能类别 + 风险等级。"""
 
+    # name 为标准名，category 是功能类别（如防腐剂），risk_level 可能缺失，aliases 参与匹配
     name: str
     category: str
     risk_level: str | None = None
@@ -42,6 +44,7 @@ class AdditiveRepository:
 
     @classmethod
     def from_json(cls, path: Path | str = _DEFAULT_DATA_PATH) -> "AdditiveRepository":
+        # 从随包分发的 JSON 读取全部条目；aliases 存的是列表，转成 tuple 保持不可变
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls(
             [
@@ -93,6 +96,7 @@ class AdditiveRepository:
         只保留「最具体」的那个命中：「乳酸链球菌素」里同时能匹配到「乳酸」，
         但用户看到的是前者，若两个都报出来会重复计分。同词命中时优先取有风险评级的条目。
         """
+        # best 以命中的具体词为键，记录该词对应的最具体添加剂
         best: dict[str, Additive] = {}
         for additive in self._additives:
             word = max(

@@ -1,4 +1,8 @@
-"""个性化膳食方案接口。"""
+"""个性化膳食方案接口。
+
+generate / preview / preview-replace / replace 涉及 LLM 调用并按维度限流；
+save / apply-replace 为确认后落库入口，服务层在写库前再次校验过敏原和忌口。
+"""
 
 from __future__ import annotations
 
@@ -40,6 +44,7 @@ async def preview_plan(
     payload: MealPlanGenerateIn,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 助手侧预览走此接口，草稿可由 tools.draft 暂存供确认卡使用
     enforce_llm_rate_limit(user.id, "meal_plan")
     with session_scope() as session:
         data = await MealPlanService(session).preview_generate(
@@ -98,6 +103,7 @@ def replace_plan_item(
     payload: MealReplaceIn,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 一步完成预览 + 应用，不经确认卡（前端直连接口使用）
     enforce_llm_rate_limit(user.id, "meal_plan_replace")
     with session_scope() as session:
         data = MealPlanService(session).replace_item(

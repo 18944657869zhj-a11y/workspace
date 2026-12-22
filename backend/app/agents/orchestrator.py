@@ -18,8 +18,15 @@ from app.agents.query_flow import make_load_node
 from app.agents.runtime import last_user_text
 from app.agents.specialist import init_specialist_agent
 from app.agents.state import AssistantState
-from app.agents.write_detect import fridge_delete_followup, is_query_turn, is_write_turn
-from app.agents.write_flow import last_write_draft
+from app.agents.write_detect import (
+    fridge_delete_followup,
+    is_ack_confirmation,
+    is_query_turn,
+    is_write_turn,
+    write_action,
+)
+from app.agents.write_const import WRITE_TOOLS
+from app.agents.write_flow import last_write_draft, run_write
 
 # 医疗类问题不进专科，直接给固定拒答
 _REFUSE_TEXT = (
@@ -31,6 +38,8 @@ _LABEL_TEXT = (
     "配料表和食查查需要拍照识别，助手对话里不能收图片。"
     "请到首页「配料/进口」入口上传照片，我会按你的过敏原和忌口做拦截。"
 )
+# 确认句没有待确认卡时的固定答复：不让专科编造「写入失败」的原因
+_NO_PENDING_TEXT = "当前没有待确认的修改。请告诉我要添加、修改或删除什么，我会先给你确认卡。"
 
 # 按 checkpointer 对象 id 缓存已编译图，避免每轮重新 compile
 # 图结构可复用，但当前用户工具不能复用；每轮 build 都会先重新 bind_call，再返回缓存图。
@@ -55,7 +64,7 @@ def turn_intent(
     session_id: str = "",
 ) -> str:
     """本轮意图：先走通用路由，再用未完成的写草稿把跟进句拉回原专科。"""
-    # 第一轮分类只依据文本和工作流；下面的草稿纠偏处理“克重多少”“刚才那个”等缺乏领域词的续句。
+    # 第一轮分类只依据文本和工作流；下面的草稿纠偏处理"克重多少""刚才那个"等缺乏领域词的续句。
     intent = resolve_intent(
         text,
         forced=forced,
@@ -71,11 +80,12 @@ def turn_intent(
         isinstance(draft, dict)
         and draft.get("action") != "delete_fridge_item"
         and not is_query_turn(text)
-        and intent in {"meals", "guide"}
+        and intent in {"meals", "guide", "refuse_or_handoff"}
     ):
-        # 记餐追问克重时，模型可能漂到指南；有未完成草稿就拉回记餐
+        # 记餐追问克重时，模型可能漂到指南或医疗拒答；有未完成草稿就拉回记餐。
         # 明确查询句不纠偏，用户可以在草稿未完成的间隙正常问指南或查记餐。
         return "meals"
+
     return intent
 
 
@@ -122,15 +132,47 @@ async def _route_node(state: AssistantState) -> Command[str]:
     )
     # 在跳转前同步调用上下文，load 节点和专科工具无需等待下一个节点重新绑定即可拿到新 intent。
     bind_call(state={**dict(state), "intent": intent, "active_workflow": intent})
-    # Command 同时提交共享状态和动态目的节点，previous 留作下一轮跟进参考。
+    # Command 先到写闸门，由闸门决定强制写节点还是普通专科；previous 留作下一轮跟进参考。
     return Command(
         update={
             "previous_workflow": previous or "",
             "active_workflow": intent,
             "intent": intent,
         },
-        goto=_query_goto(intent),
+        goto="write_gate",
     )
+
+
+def _no_pending_node(state: AssistantState) -> dict[str, Any]:
+    """确认句无待确认卡时的固定答复节点：不跑模型，避免编造写入失败原因。"""
+    # 复用统一结果提取路径，回答由程序生成而非模型自由发挥。
+    return {
+        "messages": [AIMessage(content=_NO_PENDING_TEXT)],
+        "intent": "write_no_pending",
+        "active_workflow": "write_no_pending",
+    }
+
+
+async def _write_node(state: AssistantState) -> dict[str, Any]:
+    """确定性写节点：由程序调用 run_write 准备确认卡，确认后才落库。"""
+    # 工具从本轮 ContextVar 取，保证用当前用户的数据库会话；状态直接透传父图共享键。
+    from app.agents.call_ctx import current_tools
+
+    return await run_write(dict(state), current_tools())
+
+
+async def _write_gate_node(state: AssistantState) -> Command[str]:
+    """写闸门：写意图命中就强制进写节点，不进专科 agent，杜绝模型自报「已记录」。"""
+    text = last_user_text(state.get("messages") or [])
+    intent = str(state.get("intent") or "")
+    # 确认句在这里兜底：能到本节点说明 checkpointer 上没有待 resume 的 interrupt。
+    if is_ack_confirmation(text) and intent in {"fridge_status", "meals", "profile", "meal_plan", "nutrition"}:
+        return Command(goto="write_no_pending")
+    action = write_action(intent, text)
+    # 只有白名单写动作才强制走写节点；查询和未命中仍回专科正常回答。
+    if action in WRITE_TOOLS:
+        return Command(goto="write", update={"write_handled": False})
+    return Command(goto=_query_goto(intent))
 
 
 def _refuse_node(state: AssistantState) -> dict[str, Any]:
@@ -171,8 +213,11 @@ def build_assistant_graph(tools: Sequence[BaseTool] | None = None, checkpointer:
     inherit = checkpointer is not None
     tool_list = list(tools or [])
     graph = StateGraph(AssistantState)
-    # route 是唯一入口，具体目的节点由 Command.goto 动态给出，无需为每种意图画重复静态边。
+    # route 是唯一入口，先到写闸门再动态分派；写节点与无卡节点平级挂在闸门之后。
     graph.add_node("route", _route_node)
+    graph.add_node("write_gate", _write_gate_node)
+    graph.add_node("write", _write_node)
+    graph.add_node("write_no_pending", _no_pending_node)
     for spec in SPECIALISTS:
         if spec.fixed:
             # label / refuse 不跑模型，用固定节点
@@ -196,6 +241,9 @@ def build_assistant_graph(tools: Sequence[BaseTool] | None = None, checkpointer:
     for spec in SPECIALISTS:
         # 专科返回即结束父图；若内部触发 interrupt，会先由 saver 保留暂停点而不走到正常完成语义。
         graph.add_edge(spec.intent, END)
+    # 写闸门的分派目标都要收敛到 END，避免写节点返回后图悬挂。
+    graph.add_edge("write", END)
+    graph.add_edge("write_no_pending", END)
     compiled = graph.compile(checkpointer=checkpointer) if checkpointer is not None else graph.compile()
     # 空工具图常用于直接调用或无工具测试，不缓存可避免它污染之后正常请求的同 saver 图。
     if tool_list:

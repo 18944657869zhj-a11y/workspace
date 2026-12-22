@@ -1,4 +1,8 @@
-"""记餐工具：今日/历史饮食、营养换算、记餐复刻删除。"""
+"""记餐工具：今日/历史饮食、营养换算、记餐复刻删除。
+
+热量与三大营养素由服务端按食材库换算，不交给模型估算；
+写操作（log_meal / clone_meal / delete_meal）由上层 guard_write 包确认卡，确认前不落库。
+"""
 
 from __future__ import annotations
 
@@ -35,11 +39,13 @@ def meal_tools(session: Session, user_id: int) -> list[BaseTool]:
     def log_meal(foods: list[dict[str, Any]], meal_type: str = "lunch") -> str:
         """记录一餐。缺克重时不要调用。热量由服务端换算，写入前需用户确认。"""
         parsed = parse_foods(foods)
+        # 缺克重时无法可靠换算热量，先退回要求补齐，不落库
         if any(item.weight_g <= 0 for item in parsed):
             return json_tool({"need_weight": True, "message": "请补充每道菜的克重后再记餐"})
         result = RecognizeService.analyze_manual_meal(parsed, meal_type=meal_type)
         items = []
         for food in result.foods:
+            # 逐项把服务端换算出的营养写入 MealItem，避免模型自报数值
             nutri = food.nutrition
             items.append(
                 MealItem(
@@ -57,6 +63,7 @@ def meal_tools(session: Session, user_id: int) -> list[BaseTool]:
             MealCreate(meal_type=meal_type, source="assistant", items=items),
             user_id=user_id,
         )
+        # 落库后对照档案的过敏原与忌口，把命中项随结果返回给助手提示用户
         profile = ProfileService(session).get_profile(user_id)
         hits = [
             token

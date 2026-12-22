@@ -2,6 +2,7 @@
 
 只做这一件事，营养换算交给 recognize_flow 的下游节点；
 模型调用统一走 app/llm（LangChain），这里不再持有 OpenAI 客户端。
+_SYSTEM_PROMPT 为专科提示词，保持原样。
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ class RecognizedFood(BaseModel):
 class VisionClient:
     """可注入 mock 用于测试：recognize() 是唯一入口。"""
 
+    # 要求模型把菜拆成基础食材，便于后续直接匹配食材库营养表
     _SYSTEM_PROMPT = (
         "你是食物识别助手。分析用户上传的餐食图片。"
         "关键要求：把每道菜拆解成【基础食材】再输出，不要输出菜名。"
@@ -39,4 +41,5 @@ class VisionClient:
         data = invoke_vision_json(
             self._SYSTEM_PROMPT, "识别这张餐食图片里的基础食材。", image_bytes, mime_type
         )
+        # 逐项校验模型输出，非法条目会抛 ValidationError 由上层兜底
         return [RecognizedFood.model_validate(item) for item in data.get("foods", [])]

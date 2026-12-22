@@ -1,4 +1,9 @@
-"""冰箱工具：库存查询、临期预警、增删改。"""
+"""冰箱工具：库存查询、临期预警、增删改。
+
+查询工具给模型返回的清单带从 1 开始的展示序号 seq，而改/删工具只认真实数据库 id；
+update_fridge_item 需要先回查当前库存行再合并字段，避免部分更新抹掉未提及的属性。
+写工具由上层 guard_write 包确认卡，确认前不会落库。
+"""
 
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
     def fridge_alerts() -> str:
         """查询用户冰箱临期与过期预警，返回 JSON（alerts/count/counts）。"""
         data = FridgeService(session).alerts(user_id=user_id)
+        # 预警列表同样补展示用 seq，与 fridge_list 的序号保持一致
         data["alerts"] = with_seq(data.get("alerts") or [])
         return json_tool(data)
 
@@ -36,6 +42,7 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
         category: str = "其他",
     ) -> str:
         """向冰箱添加食材。写入前需用户确认。用户没说保质期时不要传 expiry_date。"""
+        # 用户未提供保质期时保持 None，不臆造日期；ISO 字符串在此转成 date 对象
         payload = FridgeItemIn(
             name=name,
             quantity=quantity,
@@ -55,20 +62,24 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
         category: str | None = None,
     ) -> str:
         """按 fridge_list 返回的 id 更新一件冰箱物品。禁止把 seq 或件数当成 item_id。写入前需用户确认。"""
+        # 先按真实 id 回查现状，未传字段用当前值补齐，保证部分更新不覆盖其他属性
         items = FridgeService(session).list_with_expiry(user_id=user_id)["items"]
         current = next((row for row in items if int(row["id"]) == int(item_id)), None)
         if current is None:
+            # 序号 vs id：模型误传 seq 时这里会找不到，直接返回失败而不写库
             return json_tool({"success": False, "message": "食材不存在"})
         payload = FridgeItemIn(
             name=name or current["name"],
             quantity=quantity or current["quantity"],
             location=location or current["location"],
+            # 保质期未传时沿用原值，并兼容原值可能是 ISO 字符串
             expiry_date=(
                 date.fromisoformat(expiry_date)
                 if expiry_date
                 else (date.fromisoformat(current["expiry_date"]) if current.get("expiry_date") else None)
             ),
             category=category or current["category"],
+            # 这些内部字段不在更新参数里，但构造 FridgeItemIn 时必须原样带回
             item_type=current.get("item_type") or "ingredient",
             alias=current.get("alias"),
             note=current.get("note"),
@@ -91,6 +102,7 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
         """恢复刚被逻辑删除的冰箱食材。仅供写流程回滚。"""
         return json_tool({"success": FridgeService(session).restore(item_id, user_id=user_id)})
 
+    # 最后两个是批量删除与回滚工具，不在 WRITE_TOOLS 中，不套 HITL 确认卡守卫
     return [
         fridge_alerts,
         fridge_list,

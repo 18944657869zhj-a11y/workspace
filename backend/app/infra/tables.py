@@ -332,6 +332,7 @@ class AssistantSession(AuditMixin, Base):
     )
     title: Mapped[str] = mapped_column(String(80), default="新对话", comment="会话标题")
     summary: Mapped[str] = mapped_column(Text, default="", comment="窗口之外旧对话的滚动摘要")
+    # 增量摘要游标：只摘要 id 大于此值的旧消息，避免每轮重复压缩同一批历史
     summarized_until_id: Mapped[int] = mapped_column(
         Integer, default=0, comment="已纳入摘要的最后一条消息ID，0 表示尚未摘要"
     )
@@ -361,6 +362,7 @@ class UserMemory(AuditMixin, Base):
     """跨会话长期事实：同一用户同一 kind 只保留最新一条有效记录。"""
 
     __tablename__ = "user_memories"
+    # 同一用户同一 kind 唯一，upsert 时直接覆盖旧事实；冲突档案的记忆用 status=discarded 作废
     __table_args__ = (
         UniqueConstraint("user_id", "kind", name="uk_user_memory_kind"),
         {"comment": "用户长期记忆表"},

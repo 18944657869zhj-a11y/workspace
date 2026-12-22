@@ -38,6 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
  
+# 模块导入阶段完成配置解析与日志初始化，保证后续各模块取 logger 时格式已就绪
 settings = get_settings()
 configure_logging(settings.log_level)
 logger = get_logger("main")
@@ -48,6 +49,7 @@ async def lifespan(app: FastAPI):
     """启动时建表（幂等）。数据库不可用则启动失败，避免带病运行。"""
     logger.info("应用启动中：%s", settings.app_name)
     init_db()
+    # 预热三项较重资源（BERT 意图模型、嵌入模型、本机小模型），失败只降级不阻断启动
     bert_ok = warmup_bert()
     embed_ok = warmup_embeddings()
     fast_ok = warmup_fast_chat_model()
@@ -57,6 +59,7 @@ async def lifespan(app: FastAPI):
         "已加载" if embed_ok else "未加载",
         "已加载" if fast_ok else "未加载",
     )
+    # 检查点 saver 挂到 app.state，供助手路由经 _checkpointer(request) 取用
     async with checkpointer_lifespan() as saver:
         app.state.checkpointer = saver
         yield

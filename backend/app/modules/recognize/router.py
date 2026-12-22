@@ -1,4 +1,8 @@
-"""拍照识别食物 → 食材 + 营养成分。"""
+"""拍照识别食物 → 食材 + 营养成分。
+
+两个端点只做鉴权、限流、图片校验和错误包装，识别与换算委托给 RecognizeService；
+RuntimeError 用 50001 返回可读的识别失败原因，其他异常统一 50000。
+"""
 
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ def recognize_food(
             data, mime_type=mime, meal_type=meal_type, people_count=people_count
         )
     except RuntimeError as exc:
+        # 识别链路抛出的可读错误单独给 50001 错误码
         return failure(50001, str(exc))
     except Exception as exc:  # noqa: BLE001
         return failure(50000, f"识别异常：{exc}")

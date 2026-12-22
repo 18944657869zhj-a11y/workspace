@@ -1,4 +1,10 @@
-"""菜谱推荐：查库拼上下文 → 单次 LLM 生成（同步 / 流式）。"""
+"""菜谱推荐：查库拼上下文 → 单次 LLM 生成（同步 / 流式）。
+
+提供「吃什么(eat)」与「怎么做(cook)」两种模式：eat 结合冰箱、近期饮食、营养缺口和指南
+片段让模型决定菜品；cook 只用用户手上的食材和厨艺水平生成可跟做的步骤。
+模型不可用时降级到 domain.nutrition.mock_recipes，保证功能仍可用。
+提示词与格式模板保持原样。
+"""
 
 from __future__ import annotations
 
@@ -20,9 +26,11 @@ from app.modules.meals.repository import MealRepository
 from app.modules.nutrition.service import NutritionService
 from app.rag import search
 
+# 模式常量：eat 决定吃什么，cook 指导怎么做
 MODE_EAT = "eat"
 MODE_COOK = "cook"
 
+# 做菜模式共用的结尾格式：只写时间不写热量
 _FORMAT_TAIL = (
     "最后再给两行：\n合计：预计用时（做菜模式只写时间，不写热量）\n小提示：一句操作提醒"
 )
@@ -30,6 +38,8 @@ _FORMAT_TAIL = (
 
 @dataclass(frozen=True)
 class RecipeContext:
+    """一次推荐所需的全部事实上下文，由 build_recipe_context 组装、由提示词消费。"""
+
     fridge_text: str = ""
     recent_names: list[str] = field(default_factory=list)
     favorite_names: list[str] = field(default_factory=list)
@@ -38,6 +48,7 @@ class RecipeContext:
 
 
 def recent_item_names(session: Session, user_id: int, days: int = 3) -> list[str]:
+    # 逐日回查近 N 天吃过的菜名（含重复），供去重与统计常吃菜
     repo = MealRepository(session)
     today = date.today()
     return [
@@ -48,10 +59,12 @@ def recent_item_names(session: Session, user_id: int, days: int = 3) -> list[str
 
 
 def guide_text(query: str, top_k: int = 3) -> str:
+    # RAG 检索失败时回落通用指南 GUIDE，不让检索异常阻断菜谱生成
     try:
         hits = search(query, top_k=top_k)
     except Exception:  # noqa: BLE001
         return GUIDE
+    # 每条片段截断到 120 字，控制上下文长度；无命中同样回落 GUIDE
     return "\n".join(f"- {hit.section}：{hit.text[:120]}" for hit in hits) or GUIDE
 
 
@@ -64,12 +77,14 @@ def build_recipe_context(
     recent_days: int = 3,
 ) -> RecipeContext:
     """吃什么模式：冰箱 + 近期饮食 + 营养缺口 + 指南片段。"""
+    # 显式传入 ingredients 时优先用之，否则从冰箱库存文本推导
     stock = ingredients.strip() or FridgeService(session).recipe_stock_text(user_id)
     recent = recent_item_names(session, user_id, recent_days)
     gaps = NutritionService(session).gap_labels(user_id)
     return RecipeContext(
         fridge_text=stock,
         recent_names=recent,
+        # 最近三天出现次数最多的 3 道菜视作常吃口味
         favorite_names=[name for name, _ in Counter(recent).most_common(3)],
         gaps=gaps,
         guide=guide_text(f"{meal_type} 补充 {'、'.join(gaps) or '平衡膳食'}"),
@@ -77,6 +92,7 @@ def build_recipe_context(
 
 
 def _eat_prompt(meal_type: str, people: int, dishes: int) -> str:
+    # 吃什么模式专科提示词：只给决定与理由，不写做法步骤
     return (
         "你是营养师，任务是帮用户决定这一餐吃什么。" + GUIDE
         + f"给 {people} 人配 {dishes} 道菜：1 道主菜（荤或半荤）、1 道蔬菜、其余按今天缺的营养补（汤/主食/豆制品）。"
@@ -99,6 +115,7 @@ def _eat_prompt(meal_type: str, people: int, dishes: int) -> str:
 
 
 def _cook_prompt(meal_type: str, people: int, dishes: int, skill: str) -> str:
+    # 厨艺水平映射到具体的步骤详略要求，未说明时按普通家常水平写
     level = {
         "摊手": "基本不下厨：优先免明火、少步骤、能一锅出的做法，别要求刀工",
         "新手": "能做熟但怕火候：写清时间、火力和「什么样算熟了」",
@@ -133,6 +150,7 @@ def _user_text(
     ctx: RecipeContext,
 ) -> str:
     head = f"用户这一轮的要求：{request}\n餐次：{meal_type}，人数：{people}，菜品数：{dishes}。"
+    # 做菜模式只关心手上食材与厨艺，吃什么模式才注入冰箱/历史/缺口/指南全量上下文
     if mode == MODE_COOK:
         return head + f"用户手上的食材：{ctx.fridge_text}。厨艺水平：{skill or '未说明'}。"
     return head + (
@@ -144,6 +162,7 @@ def _user_text(
 
 
 def _with_ingredients(ctx: RecipeContext, ingredients: str, mode: str) -> RecipeContext:
+    # 做菜模式只保留食材，吃什么模式在显式食材时替换冰箱文本但保留其余事实上下文
     if mode == MODE_COOK:
         return RecipeContext(fridge_text=ingredients or "（用户没指定，按家常菜搭配）")
     if not ingredients.strip():
@@ -158,6 +177,7 @@ def _with_ingredients(ctx: RecipeContext, ingredients: str, mode: str) -> Recipe
 
 
 def _recipes_to_text(data: dict[str, Any], meal_type: str) -> str:
+    # 把 mock_recipes 的结构化数据渲染成与正常输出一致的纯文本，供降级与流式兜底
     lines = [
         "推荐配餐：",
         f"餐次：{meal_type}",
@@ -185,6 +205,7 @@ def suggest_recipes_sync(
     dishes: int = 3,
     ctx: RecipeContext | None = None,
 ) -> dict[str, Any]:
+    """同步生成菜谱；模型异常时返回 source=mock 的示例菜谱。"""
     ctx = _with_ingredients(ctx or RecipeContext(), ingredients, MODE_EAT)
     request = f"帮我推荐{meal_type}菜单，{people_count}人用餐。"
     try:
@@ -207,6 +228,7 @@ def suggest_recipes_sync(
         )
         return {"text": message.text, "tip": "", "recipes": [], "source": "llm"}
     except Exception as exc:  # noqa: BLE001
+        # 降级不抛异常，标 source=mock 并在 tip 说明原因
         mock = mock_recipes(meal_type)
         mock["tip"] = f"AI 暂不可用（{exc}），这是示例菜谱"
         mock["text"] = _recipes_to_text(mock, meal_type)
@@ -226,8 +248,10 @@ async def stream_recipes(
     dishes: int = 3,
     ctx: RecipeContext | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    _ = thread_id
+    """流式生成菜谱：逐段 delta 输出，失败时把示例菜谱作为一段文本推给前端。"""
+    _ = thread_id  # 保留参数兼容调用方，流式阶段不依赖会话线程
     ctx = _with_ingredients(ctx or RecipeContext(), ingredients, mode)
+    # followup 是用户追问原话，缺省用标准推荐请求
     request = followup or f"帮我推荐{meal_type}菜单，{people_count}人用餐。"
     system = (
         _cook_prompt(meal_type, people_count, dishes, skill)

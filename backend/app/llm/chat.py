@@ -33,6 +33,7 @@ def _build(model: str) -> ChatOpenAI:
     )
 
 
+# 三个模型入口都用 lru_cache 保持单例，避免重复构造客户端
 @lru_cache
 def get_chat_model() -> ChatOpenAI:
     """纯文本任务：菜谱生成、营养建议、知识问答。"""

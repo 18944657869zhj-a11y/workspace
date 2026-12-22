@@ -1,4 +1,7 @@
-"""用户健康档案接口。"""
+"""用户健康档案接口。
+
+仅提供 GET/PUT 两个端点，user.id 由 JWT 依赖提供；更新会同步重算并刷新缓存的目标。
+"""
 
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ def get_profile(user: UserRow = Depends(get_current_user)) -> dict[str, Any]:
 
 
 @router.put("", summary="更新健康档案并重算营养目标")
+# 整份覆盖更新；助手侧的局部修改走 patch_profile，不经此路由
 def update_profile(
     payload: ProfileUpdateIn,
     user: UserRow = Depends(get_current_user),

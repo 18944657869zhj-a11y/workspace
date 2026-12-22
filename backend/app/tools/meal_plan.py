@@ -1,4 +1,9 @@
-"""膳食方案工具：读取、预览、保存、换一餐。"""
+"""膳食方案工具：读取、预览、保存、换一餐。
+
+预览类工具不落库，但 preview_meal_plan 会把草稿按用户缓存（tools.draft），
+供后续确认卡与保存步骤取回；真正落库的 save_meal_plan / apply_replace_plan_item
+由上层 guard_write 包确认卡，确认前不写库。
+"""
 
 from __future__ import annotations
 
@@ -24,6 +29,7 @@ def meal_plan_tools(session: Session, user_id: int) -> list[BaseTool]:
         data = await MealPlanService(session).preview_generate(
             user_id=user_id, plan_type=plan_type, use_fridge=use_fridge
         )
+        # 预览结果暂存为草稿：确认卡回填和保存时都以这份草稿为准
         remember_plan_draft(user_id, data)
         return json_tool(data)
 

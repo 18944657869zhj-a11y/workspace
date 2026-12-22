@@ -19,6 +19,7 @@ from app.agents.write_extract import (
     foods_from_meal_text,
     match_fridge_item,
     match_meal,
+    relative_weight_kg,
     rule_extract,
 )
 from app.agents.write_flow import (
@@ -282,6 +283,78 @@ def test_meal_foods_use_catalog_portion_and_keep_followup() -> None:
         names = [item["name"] for item in prepared["args"]["foods"]]
         assert names == ["包子", "鸡蛋"]
         assert all(item["weight_g"] > 0 for item in prepared["args"]["foods"])
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_prepare_add_followup_with_payload_and_forced_action() -> None:
+    # 回归：补答句「1个，明天到期」本身无动词，靠 guarded 动作与 payload 补全字段。
+    engine, db = _db()
+    try:
+        user = User(username="write_followup", password_hash="x")
+        db.add(user)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        recent = "蛋糕\n蛋糕啊\n你先加进去\n1个，明天到期"
+        payload = "蛋糕，数量1个，到期日期2026-12-23"
+        prepared = asyncio.run(
+            prepare_write(
+                intent="fridge_status",
+                text=f"{recent}\n{payload}",
+                tools=tools,
+                user_id=user.id,
+                forced_action="add_fridge_item",
+            )
+        )
+        assert prepared["name"] == "add_fridge_item"
+        assert prepared["args"]["name"] == "蛋糕"
+        assert prepared["args"]["quantity"] == "1"
+        assert prepared["args"]["expiry_date"] == (date.today() + timedelta(days=1)).isoformat()
+        assert not prepared.get("ask")
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_profile_relative_weight_card_and_claim_guard() -> None:
+    from app.infra.tables import UserProfile
+    from app.agents.runtime import claimed_write_without_commit
+
+    engine, db = _db()
+    try:
+        user = User(username="profile_rel", password_hash="x")
+        db.add(user)
+        db.flush()
+        db.add(
+            UserProfile(
+                user_id=user.id,
+                weight_kg=57.0,
+                height_cm=165.0,
+                age=28,
+                gender="female",
+                activity_level="light",
+                goal="balanced",
+            )
+        )
+        db.flush()
+        assert relative_weight_kg("我现在胖了两斤") == 1.0
+        assert relative_weight_kg("瘦了1公斤") == -1.0
+        tools = build_assistant_tools(db, user.id)
+        prepared = asyncio.run(
+            prepare_write(
+                intent="profile",
+                text="我现在胖了两斤",
+                tools=tools,
+                user_id=user.id,
+            )
+        )
+        assert prepared["name"] == "patch_profile"
+        assert prepared["args"] == {"weight_kg": 58.0}
+        # 模型自报「已为您提交体重修改」但没有写工具结果时必须被拦截。
+        assert claimed_write_without_commit(
+            "已为您提交体重修改，您的档案体重已从 57.0 kg 更新为 58.0 kg。", []
+        )
     finally:
         db.close()
         engine.dispose()

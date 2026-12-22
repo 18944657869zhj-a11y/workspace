@@ -37,6 +37,12 @@ def test_resolve_intent_accepts_previous_workflow_arg() -> None:
     assert resolve_intent("冰箱里有什么临期的", previous_workflow="guide") == "fridge_status"
 
 
+def test_profile_weight_change_and_contradiction_route_deterministically() -> None:
+    assert rule_route("我现在胖了两斤") == "profile"
+    assert resolve_intent("我现在胖了两斤", previous_workflow="profile") == "profile"
+    assert resolve_intent("没变啊", previous_workflow="profile") == "profile"
+
+
 def test_ack_stays_on_previous_write_workflow() -> None:
     assert rule_route("确定", "fridge_status") == "fridge_status"
     assert rule_route("确认", "profile") == "profile"

@@ -11,10 +11,13 @@ from pydantic import BaseModel, Field
 
 from app.agents.intent import _LABEL, _MEDICAL, rule_route
 from app.agents.memory import is_chitchat
+from app.agents.write_detect import is_bare_ingredient
 from app.llm.json import invoke_structured
 
 # 指代与改删动词提示当前句可能依赖前文，但仍要结合领域词和历史判断，不能见词就改写。
-_FOLLOW = re.compile(r"(这个|那个|它|刚才|上面|按上次|同上|改成|改为|删了|加上|去掉)")
+_FOLLOW = re.compile(r"(这个|那个|他|她|它|刚才|上面|按上次|同上|改成|改为|删了|加上|去掉)")
+# 代词指代：对象名不在本句里，规则路由即使命中专科也补不出对象，必须走改写模型。
+_ANAPHORA = re.compile(r"(他|她|它|这个|那个|刚才那个|按上次|同上)")
 # 句内已带明确领域对象时通常可独立执行，减少不必要的模型重写。
 _DOMAIN = re.compile(
     r"(体重|身高|公斤|kg|冰箱|午餐|早餐|晚餐|加餐|档案|方案|指南|食韵|菜谱|过敏|忌口|热量)"
@@ -34,11 +37,15 @@ def needs_rewrite(text: str, history: list[dict[str, Any]] | None = None) -> boo
     # 闲聊、医疗和配料表都有固定处理通道，重写反而可能破坏边界判定。
     if not blob or is_chitchat(blob) or _MEDICAL.search(blob) or _LABEL.search(blob):
         return False
+    # 工具消息等角色不提供用户指代上下文，只拿真实问答双方文本。
+    prior = [item for item in (history or []) if item.get("role") in {"user", "assistant"}]
+    # 代词指代句即使规则能路由到专科，也只判意图不补对象，必须改写补全。
+    # 这条要放在 rule_route 短路之前，否则「把他删了」因含「删了」被当成完整指令跳过。
+    if prior and _ANAPHORA.search(blob) and not _DOMAIN.search(blob):
+        return True
     # 明确规则可路由的完整指令直接保留，减少 LLM 延迟和数字/专名被改写的风险。
     if rule_route(blob):
         return False
-    # 工具消息等角色不提供用户指代上下文，只拿真实问答双方文本。
-    prior = [item for item in (history or []) if item.get("role") in {"user", "assistant"}]
     if not prior:
         # 无历史时只识别明显的纯指代或缺对象改删句，其它短句不凭空补全。
         return bool(_PRONOUN_ONLY.match(blob) or (blob.startswith(("改成", "改为", "删了")) and not _DOMAIN.search(blob)))
@@ -74,8 +81,14 @@ def rewrite_user_turn(history: list[dict[str, Any]], user_text: str) -> str:
         # 重写是可选预处理，失败时必须让原始用户指令继续走主链。
         return original
     rewritten = str(data.rewritten or "").strip()
+    # 模型自己判定无需改写时，不能采用它乱填的 rewritten（曾出现把食材名改成陈述句）。
+    if not data.changed:
+        return original
     # 空结果或异常长结果都不采用，防止模型输出解释、重复历史或膨胀提示词。
     if not rewritten or len(rewritten) > 200:
+        return original
+    # 原话是纯食材名时，改写必须保留该名字：小模型曾把「蛋糕」写成「冰箱里没有过期食材」。
+    if is_bare_ingredient(original) and original not in rewritten:
         return original
     return rewritten
 

@@ -1,4 +1,8 @@
-"""档案工具：读取与修改健康档案。"""
+"""档案工具：读取与修改健康档案。
+
+get_profile 只读；patch_profile 支持整列覆盖与 _add/_remove 增量两类写法，
+由 ProfileService 先合并当前档案再保存，并由上层 guard_write 包确认卡，确认前不落库。
+"""
 
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ def profile_tools(session: Session, user_id: int) -> list[BaseTool]:
         preferences_remove: list[str] | None = None,
     ) -> str:
         """修改健康档案任意字段。先合并当前档案再保存，写入前需用户确认。"""
+        # None 表示本次不改该字段；三个列表支持整列替换与增删两类操作，由 service 层合并
         return json_tool(
             ProfileService(session).patch_profile(
                 user_id,
