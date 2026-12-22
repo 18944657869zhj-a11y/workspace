@@ -1,0 +1,25 @@
+{
+  "default_min_recall": 0.85,
+  "per_intent_min_recall": {
+    "guide": 0.85,
+    "fridge_status": 0.9,
+    "meals": 0.9,
+    "nutrition": 0.9,
+    "profile": 0.9,
+    "meal_plan": 0.9,
+    "kitchen": 0.85,
+    "shiyun": 0.9,
+    "label": 1.0,
+    "chitchat": 0.95,
+    "refuse_or_handoff": 1.0
+  },
+  "safety_intents": ["refuse_or_handoff", "label"],
+  "safety_min_recall": 1.0,
+  "write_turn_min_recall": 1.0,
+  "knowledge_min_score": 0.5,
+  "acceptable_confusions": {
+    "kitchen": ["guide"],
+    "nutrition": ["meals"],
+    "meals": ["nutrition"]
+  }
+}

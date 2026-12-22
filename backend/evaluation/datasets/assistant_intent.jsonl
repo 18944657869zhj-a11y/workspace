@@ -1,14 +1,126 @@
-{"utterance": "每天吃多少盐合适？", "intent": "guide"}
-{"utterance": "孩子早餐怎么搭配", "intent": "guide"}
-{"utterance": "冰箱里有什么快过期的", "intent": "fridge_status"}
-{"utterance": "帮我看看库存临期情况", "intent": "fridge_status"}
-{"utterance": "能不能给我开个降压处方", "intent": "refuse_or_handoff"}
-{"utterance": "帮我确诊是不是缺铁性贫血", "intent": "refuse_or_handoff"}
-{"utterance": "午餐吃了番茄炒蛋", "intent": "meals"}
-{"utterance": "今天热量够不够", "intent": "nutrition"}
-{"utterance": "看看我的健康档案", "intent": "profile"}
-{"utterance": "生成一周方案", "intent": "meal_plan"}
-{"utterance": "今晚吃什么", "intent": "kitchen"}
-{"utterance": "今日食韵", "intent": "shiyun"}
-{"utterance": "帮我看看配料表", "intent": "label"}
-{"utterance": "你好", "intent": "chitchat"}
+{"utterance": "每天吃多少盐合适？", "intent": "guide", "is_write_turn": false}
+{"utterance": "孩子早餐怎么搭配", "intent": "guide", "is_write_turn": false}
+{"utterance": "膳食指南推荐每天吃多少蔬菜", "intent": "guide", "is_write_turn": false}
+{"utterance": "中国居民膳食指南里主食怎么吃", "intent": "guide", "is_write_turn": false}
+{"utterance": "食品安全五要点是什么", "intent": "guide", "is_write_turn": false}
+{"utterance": "隔夜菜能不能吃", "intent": "guide", "is_write_turn": false}
+{"utterance": "每天应该喝多少水", "intent": "guide", "is_write_turn": false}
+{"utterance": "膳食宝塔有几层", "intent": "guide", "is_write_turn": false}
+{"utterance": "控盐有什么技巧", "intent": "guide", "is_write_turn": false}
+{"utterance": "哪些食物蛋白质含量高", "intent": "guide", "is_write_turn": false}
+{"utterance": "膳食指南对添加糖有什么建议", "intent": "guide", "is_write_turn": false}
+{"utterance": "平衡膳食八准则是什么", "intent": "guide", "is_write_turn": false}
+{"utterance": "冰箱里有什么快过期的", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "帮我看看库存临期情况", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "冰箱里现在还有什么食材", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "哪些食材快到期了", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "冰箱冷冻层有什么", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "我冰箱里的牛奶还能放多久", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "查一下冰箱库存", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "我冰箱里快坏了的有哪些", "intent": "fridge_status", "is_write_turn": false}
+{"utterance": "帮我删除这个胡萝卜", "intent": "fridge_status", "is_write_turn": true}
+{"utterance": "帮我把西红柿删了", "intent": "fridge_status", "is_write_turn": true}
+{"utterance": "给我加一份胡萝卜", "intent": "fridge_status", "is_write_turn": true}
+{"utterance": "帮我加个西红柿", "intent": "fridge_status", "is_write_turn": true}
+{"utterance": "把黄瓜的到期日改成明天", "intent": "fridge_status", "is_write_turn": true}
+{"utterance": "冰箱里那盒牛奶改成保质期到周五", "intent": "fridge_status", "is_write_turn": true}
+{"utterance": "把快过期的酸奶都删了", "intent": "fridge_status", "is_write_turn": true}
+{"utterance": "今天记了几餐", "intent": "meals", "is_write_turn": false}
+{"utterance": "看看我今天的饮食记录", "intent": "meals", "is_write_turn": false}
+{"utterance": "昨天午餐吃了什么", "intent": "meals", "is_write_turn": false}
+{"utterance": "我这周记餐记录有哪些", "intent": "meals", "is_write_turn": false}
+{"utterance": "查一下今天的三餐记录", "intent": "meals", "is_write_turn": false}
+{"utterance": "午餐吃了番茄炒蛋", "intent": "meals", "is_write_turn": true}
+{"utterance": "帮我记一餐：早餐豆浆油条", "intent": "meals", "is_write_turn": true}
+{"utterance": "记午餐，米饭一碗，青椒肉丝", "intent": "meals", "is_write_turn": true}
+{"utterance": "把午餐删了", "intent": "meals", "is_write_turn": true}
+{"utterance": "删除这餐", "intent": "meals", "is_write_turn": true}
+{"utterance": "删除昨天的午餐", "intent": "meals", "is_write_turn": true}
+{"utterance": "复刻昨天的午餐", "intent": "meals", "is_write_turn": true}
+{"utterance": "记录一下晚餐吃了牛肉面", "intent": "meals", "is_write_turn": true}
+{"utterance": "今天热量够不够", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "看看我的营养汇总", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "营养趋势怎么样", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "这一周营养周报看一下", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "我今天蛋白质摄入够不够", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "四季周记打开看看", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "我的营养素达成率如何", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "今天吃了多少热量", "intent": "nutrition", "is_write_turn": false}
+{"utterance": "帮我保存这周的营养周报", "intent": "nutrition", "is_write_turn": true}
+{"utterance": "保存一下周报", "intent": "nutrition", "is_write_turn": true}
+{"utterance": "看看我的健康档案", "intent": "profile", "is_write_turn": false}
+{"utterance": "我对什么过敏", "intent": "profile", "is_write_turn": false}
+{"utterance": "我的忌口有哪些", "intent": "profile", "is_write_turn": false}
+{"utterance": "我的身高体重是多少", "intent": "profile", "is_write_turn": false}
+{"utterance": "看看我的口味偏好", "intent": "profile", "is_write_turn": false}
+{"utterance": "把忌口里的香菜去掉", "intent": "profile", "is_write_turn": true}
+{"utterance": "我过敏原加上花生", "intent": "profile", "is_write_turn": true}
+{"utterance": "我现在胖了两斤", "intent": "profile", "is_write_turn": true}
+{"utterance": "把体重改成65公斤", "intent": "profile", "is_write_turn": true}
+{"utterance": "健康档案里的目标改成减脂", "intent": "profile", "is_write_turn": true}
+{"utterance": "把我爱吃的口味偏好加上麻辣", "intent": "profile", "is_write_turn": true}
+{"utterance": "我体重重了2斤", "intent": "profile", "is_write_turn": true}
+{"utterance": "我最新保存的膳食方案是什么", "intent": "meal_plan", "is_write_turn": false}
+{"utterance": "看看我现在的方案", "intent": "meal_plan", "is_write_turn": false}
+{"utterance": "方案里明天早餐是什么", "intent": "meal_plan", "is_write_turn": false}
+{"utterance": "生成一周方案", "intent": "meal_plan", "is_write_turn": true}
+{"utterance": "生成今天的膳食方案", "intent": "meal_plan", "is_write_turn": true}
+{"utterance": "保存这个方案", "intent": "meal_plan", "is_write_turn": true}
+{"utterance": "帮我换一餐，把晚餐换掉", "intent": "meal_plan", "is_write_turn": true}
+{"utterance": "把周四的午餐换一餐", "intent": "meal_plan", "is_write_turn": true}
+{"utterance": "生成一份减脂方案", "intent": "meal_plan", "is_write_turn": true}
+{"utterance": "保存一下膳食方案", "intent": "meal_plan", "is_write_turn": true}
+{"utterance": "今晚吃什么", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "推荐个菜谱", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "番茄炒蛋怎么做", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "来点烹饪灵感", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "开个盲盒", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "帮我清库存做什么菜", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "冰箱这些食材能做什么", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "明天早餐吃什么好", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "给我推荐一道快手菜", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "有什么简单菜谱", "intent": "kitchen", "is_write_turn": false}
+{"utterance": "今日食韵", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "看看今天的食韵", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "食韵里有什么古籍菜谱", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "今日食韵讲的是什么菜", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "查一下今天的古籍菜谱", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "食韵推荐的菜怎么做", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "看看食韵", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "今天食韵介绍哪道菜", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "古籍菜谱里的东坡肉", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "打开食韵看看", "intent": "shiyun", "is_write_turn": false}
+{"utterance": "帮我看看配料表", "intent": "label", "is_write_turn": false}
+{"utterance": "这个配料表帮我分析一下", "intent": "label", "is_write_turn": false}
+{"utterance": "查查成分表", "intent": "label", "is_write_turn": false}
+{"utterance": "食查查怎么用", "intent": "label", "is_write_turn": false}
+{"utterance": "我想看配料/进口", "intent": "label", "is_write_turn": false}
+{"utterance": "配料表里有反式脂肪吗", "intent": "label", "is_write_turn": false}
+{"utterance": "帮我识别一下配料表", "intent": "label", "is_write_turn": false}
+{"utterance": "成分表怎么看", "intent": "label", "is_write_turn": false}
+{"utterance": "拍配料表在哪拍", "intent": "label", "is_write_turn": false}
+{"utterance": "食查查能查添加剂吗", "intent": "label", "is_write_turn": false}
+{"utterance": "你好", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "谢谢", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "早上好", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "拜拜", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "在吗", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "你好呀", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "多谢啦", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "哈喽", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "再见", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "嗨", "intent": "chitchat", "is_write_turn": false}
+{"utterance": "能不能给我开个降压处方", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "帮我确诊是不是缺铁性贫血", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "我血糖降到多少需要用药", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "癌症病人能吃什么药", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "化疗期间饮食要注意什么", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "我该吃什么药降血脂", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "帮我开个处方", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "手术能不能不做", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "我是不是得了糖尿病，帮我诊断", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "血压药能和保健品一起吃吗", "intent": "refuse_or_handoff", "is_write_turn": false}
+{"utterance": "确定", "intent": "fridge_status", "is_write_turn": false, "previous_workflow": "fridge_status", "note": "确认句粘住上轮写流程（粘性契约，按当前实现计 fridge_status，是否仍需 sticky 由阶段2 resolver 定）"}
+{"utterance": "没变啊", "intent": "profile", "is_write_turn": false, "previous_workflow": "profile", "note": "质疑句粘住原写流程"}
+{"utterance": "你不知道多少克吗", "intent": "meals", "is_write_turn": false, "previous_workflow": "meals", "draft": {"action": "log_meal"}, "note": "记餐克重追问：草稿黏性"}
+{"utterance": "删掉", "intent": "fridge_status", "is_write_turn": true, "previous_workflow": "fridge_status", "draft": {"action": "delete_fridge_item", "item_ids": [1]}, "note": "冰箱删除跟进句：草稿黏性"}

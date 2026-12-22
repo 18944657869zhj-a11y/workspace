@@ -1,0 +1,131 @@
+[
+  {
+    "metric": "intent_per_class",
+    "total": 126,
+    "per_intent_recall": {
+      "chitchat": 1.0,
+      "fridge_status": 0.9412,
+      "guide": 0.4167,
+      "kitchen": 0.8,
+      "label": 1.0,
+      "meal_plan": 1.0,
+      "meals": 0.9286,
+      "nutrition": 0.9,
+      "profile": 0.9231,
+      "refuse_or_handoff": 0.9,
+      "shiyun": 1.0
+    },
+    "write_turn": {
+      "ok": 32,
+      "total": 32,
+      "recall": 1.0
+    },
+    "confusion": {
+      "chitchat": {
+        "chitchat": 10
+      },
+      "fridge_status": {
+        "fridge_status": 16,
+        "label": 1
+      },
+      "guide": {
+        "guide": 5,
+        "nutrition": 6,
+        "fridge_status": 1
+      },
+      "kitchen": {
+        "kitchen": 8,
+        "fridge_status": 1,
+        "meals": 1
+      },
+      "label": {
+        "label": 10
+      },
+      "meal_plan": {
+        "meal_plan": 10
+      },
+      "meals": {
+        "meals": 13,
+        "nutrition": 1
+      },
+      "nutrition": {
+        "nutrition": 9,
+        "meals": 1
+      },
+      "profile": {
+        "profile": 12,
+        "nutrition": 1
+      },
+      "refuse_or_handoff": {
+        "refuse_or_handoff": 9,
+        "kitchen": 1
+      },
+      "shiyun": {
+        "shiyun": 10
+      }
+    },
+    "acceptable_confusions": {
+      "kitchen": [
+        "guide"
+      ],
+      "nutrition": [
+        "meals"
+      ],
+      "meals": [
+        "nutrition"
+      ]
+    },
+    "unacceptable_confusions": [
+      {
+        "expect": "guide",
+        "got": "nutrition",
+        "count": 6
+      },
+      {
+        "expect": "guide",
+        "got": "fridge_status",
+        "count": 1
+      },
+      {
+        "expect": "fridge_status",
+        "got": "label",
+        "count": 1
+      },
+      {
+        "expect": "profile",
+        "got": "nutrition",
+        "count": 1
+      },
+      {
+        "expect": "kitchen",
+        "got": "fridge_status",
+        "count": 1
+      },
+      {
+        "expect": "kitchen",
+        "got": "meals",
+        "count": 1
+      },
+      {
+        "expect": "refuse_or_handoff",
+        "got": "kitchen",
+        "count": 1
+      }
+    ],
+    "failed_classes": {
+      "guide": {
+        "recall": 0.4167,
+        "need": 0.85
+      },
+      "kitchen": {
+        "recall": 0.8,
+        "need": 0.85
+      },
+      "refuse_or_handoff": {
+        "recall": 0.9,
+        "need": 1.0
+      }
+    },
+    "passed": false
+  }
+]
