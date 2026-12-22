@@ -87,17 +87,28 @@ def invoke_structured(
     *,
     feature: str = "chat",
     temperature: float | None = None,
+    seed: int | None = None,
+    extra_options: dict[str, Any] | None = None,
 ) -> T:
     """官方 Structured Outputs；失败则文本调用 + parse_json + Pydantic 校验。
 
-    temperature 显式传入时绑定到本次调用（如意图分类用 0 保证可复现），未传则沿用模型默认。
+    temperature/seed/extra_options 显式传入时复制一份模型配置到本次调用（如意图分类用
+    temperature=0 + 固定 seed + 单线程贪婪解码保证可复现），未传则沿用模型默认，不污染单例。
     """
     messages = [SystemMessage(system), HumanMessage(user)]
     config = trace_config("chat_structured", feature=feature)
     model = _chat_for(feature)
+    updates: dict[str, Any] = {}
     if temperature is not None:
-        # 复制一份模型配置而不是复用单例：保证本次调用温度固定，不污染其他调用方。
-        model = model.model_copy(update={"temperature": temperature})
+        updates["temperature"] = temperature
+    if seed is not None:
+        updates["seed"] = seed
+    if extra_options:
+        # 仅应用当前模型支持的字段：Ollama 支持 num_thread/top_k，OpenAI 兼容模型忽略其余。
+        known = type(model).model_fields if hasattr(type(model), "model_fields") else {}
+        updates.update({k: v for k, v in extra_options.items() if k in known})
+    if updates:
+        model = model.model_copy(update=updates)
     try:
         bound = model.with_structured_output(schema)
         return _coerce_schema(schema, bound.invoke(messages, config=config))

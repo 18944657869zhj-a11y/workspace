@@ -9,7 +9,8 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.agents.runtime import hide_write_stream, stream_assistant
+from app.agents.kernel.streams import buffer_write_turn
+from app.agents.runtime import stream_assistant
 from app.agents.write_detect import decide_cache_key, is_query_turn, is_write_turn
 from app.agents.write_extract import (
     catalog_fridge_category,
@@ -414,16 +415,138 @@ def test_load_fridge_facts_without_model() -> None:
         engine.dispose()
 
 
-def test_hide_write_stream_for_colloquial_delete() -> None:
+def test_buffer_drops_prewrite_text_before_card(monkeypatch) -> None:
+    """模型先输出“好的我帮你删”再调 guarded 写工具时，缓冲必须整轮丢弃，前端只收到确认卡。"""
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    class LeakModel(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "leak-model"
+
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+            return ChatResult(
+                generations=[
+                    ChatGeneration(
+                        message=AIMessage(
+                            content="好的，我这就帮你把西红柿删掉。",
+                            tool_calls=[
+                                {
+                                    "name": "delete_fridge_item",
+                                    "args": {},
+                                    "id": "w1",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    )
+                ]
+            )
+
+    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: LeakModel())
+    engine, db = _db()
+    try:
+        user = User(username="leak_u", password_hash="x")
+        db.add(user)
+        db.flush()
+        tomato = FridgeItem(user_id=user.id, name="西红柿", quantity="2 个", category="蔬果")
+        db.add(tomato)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        saver = InMemorySaver()
+
+        async def collect():
+            events = []
+            async for kind, data in stream_assistant(
+                user_id=user.id,
+                session_id="leak-1",
+                packed_messages=[{"role": "user", "content": "帮我把西红柿删了"}],
+                tools=tools,
+                checkpointer=saver,
+                thread_id=f"{user.id}:leak-1",
+            ):
+                events.append((kind, data))
+            return events
+
+        events = asyncio.run(collect())
+        assert [kind for kind, _ in events] == ["interrupt"]
+        assert events[0][1]["action_requests"][0]["name"] == "delete_fridge_item"
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_buffer_write_turn_for_colloquial_delete() -> None:
     import app.agents.runtime as runtime
 
     assert not hasattr(runtime, "should_hide_write_stream")
-    # 阶段 2 起 hide_write_stream 复用本轮决策（decision），不再二次判定意图。
-    decision = {"intent": "fridge_status", "source": "qwen"}
-    assert hide_write_stream([{"role": "user", "content": "帮我把西红柿删了"}], decision=decision)
-    assert hide_write_stream([{"role": "user", "content": "帮我加个西红柿"}], decision=decision)
-    assert not hide_write_stream([{"role": "user", "content": "冰箱里有什么临期的"}], decision=decision)
-    assert not hide_write_stream([{"role": "user", "content": "冰箱里有牛奶吗"}], decision=decision)
+    # hide_write_stream 已改名迁入 kernel.streams：读 decision 判定缓冲，不重算意图。
+    assert not hasattr(runtime, "hide_write_stream")
+    decision = {"intent": "fridge_status", "write_hint": ""}
+    assert buffer_write_turn(decision, "帮我把西红柿删了")
+    assert buffer_write_turn(decision, "帮我加个西红柿")
+    assert not buffer_write_turn(decision, "冰箱里有什么临期的")
+    assert not buffer_write_turn(decision, "冰箱里有牛奶吗")
+    # write_hint 非空直接进入缓冲，不再依赖写动作正则
+    assert buffer_write_turn({"intent": "guide", "write_hint": "delete_meal"}, "随便说说")
+    assert not buffer_write_turn(None, "帮我把西红柿删了")
+
+
+def test_claimed_write_guard_requires_committed_marker() -> None:
+    import json
+
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from app.agents.runtime import claimed_write_without_commit
+
+    cancel_tool = ToolMessage(
+        content=json.dumps(
+            {"committed": False, "name": "delete_fridge_item", "message": "已取消这项修改。"},
+            ensure_ascii=False,
+        ),
+        name="delete_fridge_item",
+        tool_call_id="1",
+    )
+    # 取消确认也会留下同名 ToolMessage，但没有 committed 标记，守卫必须拦住模型的“已删除”文案
+    assert claimed_write_without_commit(
+        "已帮你删除这件食材，冰箱里现在空了。", [AIMessage(content=""), cancel_tool]
+    )
+    ok_tool = ToolMessage(
+        content=json.dumps(
+            {"committed": True, "name": "delete_fridge_item", "result": {"success": True}},
+            ensure_ascii=False,
+        ),
+        name="delete_fridge_item",
+        tool_call_id="2",
+    )
+    assert not claimed_write_without_commit("已帮你删除这件食材。", [ok_tool])
+
+
+def test_invoke_guarded_write_passes_committed_json(monkeypatch) -> None:
+    import json
+
+    from app.agents import write_flow
+
+    async def fake_commit(state, tools):
+        return write_flow._done("delete_meal", {"success": True, "meal_id": 5}, "已按确认删除这餐。")
+
+    async def fake_cancel(state, tools):
+        return write_flow._halt("已取消这项修改。")
+
+    monkeypatch.setattr("app.agents.write_flow.run_write", fake_commit)
+    data = json.loads(asyncio.run(write_flow.invoke_guarded_write("delete_meal", {"user_id": 1}, [])))
+    assert data["committed"] is True
+    assert data["name"] == "delete_meal"
+    monkeypatch.setattr("app.agents.write_flow.run_write", fake_cancel)
+    data = json.loads(asyncio.run(write_flow.invoke_guarded_write("delete_meal", {"user_id": 1}, [])))
+    assert data["committed"] is False
+    assert "已取消" in data["message"]
 
 
 def test_nutrition_and_kitchen_load_return_facts_only(monkeypatch) -> None:

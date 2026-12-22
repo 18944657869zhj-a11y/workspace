@@ -20,9 +20,8 @@ from langchain_core.messages import (
 from langgraph.types import Command
 
 from app.agents.call_ctx import bind_call
+from app.agents.kernel.streams import buffer_write_turn
 from app.agents.observability.ledger import ledger_for_result
-from app.agents.understanding.resolver import resolve_turn
-from app.agents.write_detect import is_write_turn
 from app.agents.writes.contract import WRITE_TOOLS
 from app.llm.trace import trace_config
 
@@ -213,35 +212,42 @@ def _last_packed_user(packed_messages: list[dict[str, Any]]) -> str:
     return ""
 
 
-def hide_write_stream(
-    packed_messages: list[dict[str, Any]],
-    *,
-    forced_intent: str | None = None,
-    previous_workflow: str = "",
-    active_workflow: str = "",
-    decision: dict[str, Any] | None = None,
-) -> bool:
-    """写操作轮次不把专科中间文本推给前端，等确认卡或最终结果。"""
-    text = _last_packed_user(packed_messages)
-    # 优先复用本轮已产出的意图决策（Single Intent Pass）；直接调用未带决策时才回退判定。
-    chosen = str(decision.get("intent") or "") if isinstance(decision, dict) else ""
-    if not chosen:
-        # active 优先能延续当前专科，forced_intent 则保留调用方明确指定的路由约束。
-        previous = active_workflow or previous_workflow or ""
-        chosen = resolve_turn(text, forced=forced_intent, previous_workflow=previous).intent
-    # 只隐藏流式中间正文，不会吞掉 interrupt、最终 result 或确认后的回答。
-    return is_write_turn(chosen, text)
+def _tool_message_committed(msg: Any) -> bool:
+    """ToolMessage 是否为结构化已提交（committed: true）；不读账本、不看模型自述。"""
+    raw = getattr(msg, "content", "")
+    text = raw if isinstance(raw, str) else str(raw)
+    try:
+        data = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and data.get("committed") is True
 
 
 def claimed_write_without_commit(answer: str, messages: list[Any]) -> bool:
-    """回答声称已改但本轮没有写工具返回时返回 True，防止模型自报成功。"""
-    # 只有 ToolMessage 才是真实工具结果，AIMessage 里自述的「已保存」不算提交证据。
+    """回答声称已改但本轮没有结构化提交证据时返回 True，防止模型自报成功。"""
+    # 只有带 committed=true 的 ToolMessage 才是提交证据；取消/追问产生的同名 ToolMessage 不算。
     if not _COMPLETION_CLAIM.search(answer or ""):
         return False
     for msg in messages:
-        if isinstance(msg, ToolMessage) and str(getattr(msg, "name", "") or "") in WRITE_TOOLS:
+        if (
+            isinstance(msg, ToolMessage)
+            and str(getattr(msg, "name", "") or "") in WRITE_TOOLS
+            and _tool_message_committed(msg)
+        ):
             return False
     return True
+
+
+def _tool_call_names(msg: Any) -> list[str]:
+    """从消息分片里取工具调用名；AIMessageChunk 只在首个分片带 name。"""
+    names: list[str] = []
+    for tc in getattr(msg, "tool_calls", None) or []:
+        if isinstance(tc, dict) and tc.get("name"):
+            names.append(str(tc["name"]))
+    for tc in getattr(msg, "tool_call_chunks", None) or []:
+        if isinstance(tc, dict) and tc.get("name"):
+            names.append(str(tc["name"]))
+    return names
 
 
 def result_payload(result: dict[str, Any], previous_workflow: str) -> dict[str, Any]:
@@ -470,18 +476,17 @@ async def stream_assistant(
         snapshot = await graph.aget_state(config)
         yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
         return
-    # 写轮次在流开始前计算隐藏开关，直接复用本轮已产出的意图决策，不重复判定。
+    # 写轮次改为“按回合缓冲”：判定只读本轮决策（write_hint 或写动作兜底），不重算意图。
     decision = payload.get("intent_decision") if isinstance(payload, dict) else None
-    hide_deltas = hide_write_stream(
-        packed_messages,
-        forced_intent=forced_intent,
-        previous_workflow=previous_workflow,
-        active_workflow=active_workflow,
-        decision=decision,
-    )
+    buffer_mode = buffer_write_turn(decision, _last_packed_user(packed_messages))
     final: dict[str, Any] = {}
     # streamed 用于全文去重和末尾补发，final 只接受父图最终 values。
     streamed = False
+    # 缓冲态：pending 暂存当前轮文本；遇到 guarded 写工具调用则整轮丢弃，只发确认卡。
+    pending: list[str] = []
+    round_names: set[str] = set()
+    discard_round = False
+    round_chunked = False
     async for part in graph.astream(
         payload,
         config=config,
@@ -501,10 +506,45 @@ async def stream_assistant(
             # step 事件（debug_assistant 开启时才会由节点发出）
             yield ("step", data)
             continue
-        if mode != "messages" or hide_deltas:
+        if mode != "messages":
             continue
         # messages 模式可能返回 (message, metadata)，正文始终是首项。
         msg = data[0] if isinstance(data, tuple) else data
+        tool_names = _tool_call_names(msg)
+        if buffer_mode:
+            if tool_names:
+                round_names.update(tool_names)
+                if any(name in WRITE_TOOLS for name in round_names):
+                    # 出现 guarded 写工具调用：该轮缓冲作废，只等确认卡/追问
+                    discard_round = True
+                    pending.clear()
+                # 完整 AIMessage（非 chunk）标志该轮模型输出结束
+                if not isinstance(msg, AIMessageChunk):
+                    if not discard_round and pending:
+                        streamed = True
+                        yield ("delta", "".join(pending))
+                    pending.clear()
+                    round_names.clear()
+                    discard_round = False
+                    round_chunked = False
+                continue
+            if isinstance(msg, ToolMessage):
+                continue
+            if isinstance(msg, AIMessage) and not isinstance(msg, AIMessageChunk):
+                # 完整 AIMessage 结束最终回答轮：未收过分片时补记全文，避免重复
+                if not round_chunked and not discard_round:
+                    full = visible_stream_text(msg)
+                    if full:
+                        pending.append(full)
+                round_chunked = False
+                continue
+            chunk = visible_stream_text(msg)
+            if chunk and not discard_round:
+                if isinstance(msg, AIMessageChunk):
+                    round_chunked = True
+                pending.append(chunk)
+            continue
+        # 非写轮次：保持原逻辑直接流式透传
         # 已经推过增量后，完整 AIMessage 再来一遍会重复，丢掉
         # AIMessageChunk 可持续推送，完整 AIMessage 只在没有增量时作为候选正文。
         if streamed and isinstance(msg, AIMessage) and not isinstance(msg, AIMessageChunk):
@@ -518,16 +558,21 @@ async def stream_assistant(
         # 流结束后以 saver 为准确认是否出现 interrupt，因为写节点可能没有任何可见 delta。
         snapshot = await graph.aget_state(config)
         if snapshot_interrupts(snapshot):
-            # 确认卡优先于 result 返回，等待下一次 resume 才提交写操作。
+            # 确认卡优先：缓冲中的写前文案一律丢弃，不向前端泄露
+            pending.clear()
             yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
             return
         if not final:
             # 某些执行路径只保存状态而未发父图 values，可从 snapshot 补齐最终结果。
             final = dict(snapshot.values or {})
+    if buffer_mode and pending:
+        streamed = True
+        yield ("delta", "".join(pending))
+        pending.clear()
     result = result_payload(final, previous_workflow)
     if not streamed and result["answer"]:
         # 全程没吐出增量时，把最终回答补成一条 delta，前端才有字
-        # 这也覆盖 hide_deltas 的写轮次：中间文本被隐藏，但最终追问/提交结果仍完整可见。
+        # 这也覆盖写轮缓冲被整轮丢弃后的最终追问/提交结果。
         yield ("delta", result["answer"])
     # result 永远最后发送，供服务层统一落账本和更新工作流字段。
     yield ("result", result)

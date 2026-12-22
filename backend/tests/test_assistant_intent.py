@@ -127,6 +127,41 @@ def test_draft_pullback_when_model_drifts_to_guide(monkeypatch) -> None:
     assert decision.source == "sticky"
 
 
+def test_write_hint_from_classifier_is_sanitized(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify",
+        lambda *a, **k: RouteResult(intent="fridge_status", reason="add"),
+    )
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify_write_hint",
+        lambda *a, **k: "write",
+    )
+    decision = resolve_turn("帮我把牛奶加到冰箱")
+    assert decision.write_hint == "write"
+    # 兼容直接返回动作名；非法值清零
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify_write_hint",
+        lambda *a, **k: "add_fridge_item",
+    )
+    assert resolve_turn("帮我把牛奶加到冰箱").write_hint == "add_fridge_item"
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify_write_hint",
+        lambda *a, **k: "rm_rf",
+    )
+    assert resolve_turn("帮我把牛奶加到冰箱").write_hint == ""
+    # 非写流程意图不额外调用写轮提示
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify",
+        lambda *a, **k: RouteResult(intent="guide", reason="x"),
+    )
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify_write_hint",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("non-write intent must not call hint")),
+    )
+    assert resolve_turn("随便聊聊").write_hint == ""
+
+
 def test_prepare_run_decides_once_and_route_reuses_decision(monkeypatch) -> None:
     _no_bert(monkeypatch)
     from app.agents import orchestrator, runtime

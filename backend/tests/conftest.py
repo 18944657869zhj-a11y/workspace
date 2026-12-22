@@ -32,3 +32,8 @@ def _stub_intent_classifier(monkeypatch: pytest.MonkeyPatch) -> None:
         return RouteResult(intent=stub.get((text or "").strip(), "guide"), reason="test_stub")
 
     monkeypatch.setattr("app.agents.understanding.classify.classify", fake_classify)
+    # 写轮提示默认关闭（不调用小模型），需要验证的测试自行覆盖。
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify_write_hint",
+        lambda text, *, intent="": "",
+    )

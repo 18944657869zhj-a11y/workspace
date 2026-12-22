@@ -20,7 +20,18 @@ from app.agents.write_detect import (
     is_query_turn,
     is_write_turn,
 )
-from app.agents.writes.contract import WRITE_FLOWS
+from app.agents.writes.contract import WRITE_FLOWS, WRITE_TOOLS
+
+# 模型给出的 write_hint 只接受白名单动作名（含只读预览 preview_meal_plan），其余清空。
+_WRITE_HINTS = frozenset(WRITE_TOOLS) | {"preview_meal_plan"}
+
+
+def _sanitize_write_hint(raw: Any) -> str:
+    value = str(raw or "").strip()
+    # 模型按提示词填 write（写轮标记）；也兼容直接给动作名，非法值一律清空。
+    if value.lower() == "write":
+        return "write"
+    return value if value in _WRITE_HINTS else ""
 
 # 写后质疑句必须回到原专科，避免“没变啊”这类跟进句被判成营养或闲聊（确定性黏性，不是路由优先级）。
 _CONTRADICTION = re.compile(
@@ -109,7 +120,12 @@ def resolve_turn(
     if draft_action == "delete_fridge_item" and (
         fridge_delete_followup(text) or is_write_turn("fridge_status", text)
     ):
-        return IntentDecision(intent="fridge_status", source="sticky", reason="draft_delete_followup")
+        return IntentDecision(
+            intent="fridge_status",
+            source="sticky",
+            reason="draft_delete_followup",
+            write_hint="delete_fridge_item",
+        )
 
     degraded = False
     degraded_detail: list[str] = []
@@ -171,13 +187,22 @@ def resolve_turn(
 
     intent = _resolve_from_previous(intent, previous_workflow, text)
 
-    # 5) 草稿黏性（模型已判完之后）：未完成写草稿+非查询句+模型判成非写意图时拉回草稿专科。
+    # 5) 写轮提示：仅写流程意图才追加一次小模型调用；失败静默回退到 is_write_turn 兜底。
+    write_hint = ""
+    if intent in WRITE_FLOWS:
+        try:
+            write_hint = _sanitize_write_hint(classifier.classify_write_hint(text, intent=intent))
+        except Exception:  # noqa: BLE001
+            write_hint = ""
+
+    # 6) 草稿黏性（模型已判完之后）：未完成写草稿+非查询句+模型判成非写意图时拉回草稿专科。
     draft_intent = _DRAFT_INTENT.get(draft_action, "")
     if draft_intent and not is_query_turn(text) and intent in _DRAFT_PULLBACK:
         return IntentDecision(
             intent=draft_intent,
             source="sticky",
             reason=f"draft_pullback:{draft_action}",
+            write_hint=draft_action if draft_action in _WRITE_HINTS else "",
             degraded=degraded,
             degraded_detail=";".join(degraded_detail),
         )
@@ -186,6 +211,7 @@ def resolve_turn(
         intent=intent,
         source=source,
         reason=reason,
+        write_hint=write_hint,
         degraded=degraded,
         degraded_detail=";".join(degraded_detail),
     )

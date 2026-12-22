@@ -580,10 +580,15 @@ async def _live_fridge(listed: BaseTool | None) -> dict[int, dict[str, Any]]:
 
 
 def _done(name: str, result: Any, answer: str) -> dict[str, Any]:
-    # ToolMessage 保留真实写结果供观测和结果提取，AIMessage 提供用户可见的成功/失败说明。
+    # ToolMessage 带结构化提交标记（committed）供完成态守卫判断，AIMessage 提供用户可见说明。
+    committed = {"committed": True, "name": name, "result": result}
     return {
         "messages": [
-            ToolMessage(content=json.dumps(result, ensure_ascii=False, default=str), name=name, tool_call_id="write"),
+            ToolMessage(
+                content=json.dumps(committed, ensure_ascii=False, default=str),
+                name=name,
+                tool_call_id="write",
+            ),
             AIMessage(content=answer),
         ],
         "write_handled": True,
@@ -803,18 +808,40 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
 
 
 async def invoke_guarded_write(action: str, state: dict[str, Any], tools: list[BaseTool]) -> str:
-    """专科写工具入口：准备确认卡并 interrupt，确认后才落库。"""
+    """专科写工具入口：准备确认卡并 interrupt；返回含 committed 的结构化 JSON。"""
     # 合并 InjectedState 与本轮 ContextVar 状态，使 guarded 工具无需自行解析用户或会话。
     merged = dict(state or {})
     if action:
         merged["forced_write_action"] = action
     out = await run_write(merged, tools)
-    # interrupt 会在 run_write 内暂停图；正常返回时取最后一条非空消息作为工具响应。
+    # interrupt 会在 run_write 内暂停图；正常返回时按结构化提交标记返回 JSON，不拍平成自然语言。
     messages = list(out.get("messages") or [])
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            raw = msg.content if isinstance(msg.content, str) else str(msg.content)
+            try:
+                data = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                data = None
+            if isinstance(data, dict) and data.get("committed") is True:
+                return json.dumps(
+                    {
+                        "committed": True,
+                        "name": data.get("name") or action,
+                        "result": data.get("result"),
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+    text = ""
     for msg in reversed(messages):
         content = getattr(msg, "content", "")
         if content:
-            return content if isinstance(content, str) else str(content)
-    # 没有可见内容时也不声称成功，避免专科把空响应扩写成“已经修改”。
-    return "这项修改还没有完成。"
+            text = content if isinstance(content, str) else str(content)
+            break
+    return json.dumps(
+        {"committed": False, "name": action, "message": text or "这项修改还没有完成。"},
+        ensure_ascii=False,
+        default=str,
+    )
 
