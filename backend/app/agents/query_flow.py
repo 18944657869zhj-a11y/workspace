@@ -13,18 +13,6 @@ from langchain_core.tools import BaseTool
 
 from app.agents.runtime import invoke_tool, last_user_text
 
-# 这些意图会先走 load_* 预取节点，再进入专科生成回答
-LOAD_INTENTS = (
-    "guide",
-    "fridge_status",
-    "meals",
-    "nutrition",
-    "profile",
-    "meal_plan",
-    "kitchen",
-    "shiyun",
-)
-
 # 注入给专科的事实前缀：模型只能依据这些数字作答，禁止改写或补造
 # runtime.ground_answer 也识别“当前真实数据”标记，用同一份消息核对回答中的数字。
 _FACT_PREFIX = "当前真实数据，回答只能依据这些数字和事实，禁止改写或补造：\n"

@@ -4,6 +4,7 @@
 - 关联：`backend/app/tools/`、`backend/app/modules/assistant/`、`backend/tests/test_assistant_*.py`、`backend/evaluation/`
 - 状态：方案已定，代码未动（阶段 0）
 - 文档目的：给出可执行的重构方案（问题诊断、目标原则、模块划分、清理范围、流程概览、分阶段实施与验收），供实施阶段直接对照执行
+- 行号基准：`3ceacb5`（重构前）；阶段 1 起部分文件行号会随清理偏移，符号名与职责不变
 
 ---
 

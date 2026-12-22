@@ -25,19 +25,19 @@ from app.agents.write_detect import (
     write_action,
 )
 from app.agents.write_extract import (
-    _LOCATIONS,
-    _MEAL_EN,
-    _PROFILE_LISTS,
-    _PROFILE_SCALARS,
-    _clean_add_name,
-    _fridge_delete_state,
-    _llm_extract,
-    _merge_extract,
-    _named_fridge_items,
-    _needs_llm,
-    _parse_day,
-    _parse_expiry,
-    _parse_meal_type,
+    LOCATIONS,
+    MEAL_EN,
+    PROFILE_LISTS,
+    PROFILE_SCALARS,
+    clean_add_name,
+    fridge_delete_state,
+    llm_extract,
+    merge_extract,
+    named_fridge_items,
+    needs_llm,
+    parse_day,
+    parse_expiry,
+    parse_meal_type,
     fill_meal_weights,
     foods_from_meal_text,
     fridge_add_name,
@@ -237,10 +237,10 @@ def _cards(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
 def _profile_args(extracted: dict[str, Any]) -> dict[str, Any]:
     # 只携带用户明确修改的字段，空值不能被解释成“清空整份档案”。
     args: dict[str, Any] = {}
-    for key in _PROFILE_SCALARS:
+    for key in PROFILE_SCALARS:
         if extracted.get(key) not in (None, ""):
             args[key] = extracted[key]
-    for key in _PROFILE_LISTS:
+    for key in PROFILE_LISTS:
         if extracted.get(key):
             # 拷贝列表，后续确认卡编辑不会反向修改抽取结果。
             args[key] = list(extracted[key])
@@ -302,7 +302,7 @@ async def prepare_write(
     current = cache_text or text
     # 明确查询句不继承写判定缓存，避免用户改问库存/趋势时仍弹旧写卡。
     if not extracted.get("action") and not is_query_turn(current):
-        extracted = _merge_extract(extracted, cached_write_decision(user_id, current))
+        extracted = merge_extract(extracted, cached_write_decision(user_id, current))
     # 在可能的 LLM 补抽取前取当前用户事实，保证模型看到的是本次实时对象而非训练记忆。
     fridge_items, meals, plan, catalog = await _write_catalog(intent, named)
     action = str(extracted.get("action") or "")
@@ -318,8 +318,8 @@ async def prepare_write(
                 current_weight = None
             if isinstance(current_weight, (int, float)) and current_weight > 0:
                 extracted["weight_kg"] = round(float(current_weight) + delta, 1)
-    if _needs_llm(intent, extracted, text):
-        extracted = _merge_extract(extracted, await _llm_extract(intent, text, catalog))
+    if needs_llm(intent, extracted, text):
+        extracted = merge_extract(extracted, await llm_extract(intent, text, catalog))
     action = str(extracted.get("action") or "")
     # 模型明确认为信息不足且没有动作时直接追问，不制作空确认卡。
     if extracted.get("ask") and not action:
@@ -327,14 +327,14 @@ async def prepare_write(
 
     if action == "add_fridge_item":
         # 当前抽取名称优先，名称缺失时再看多轮文本中的“有牛奶吗”等上下文。
-        name = _clean_add_name(str(extracted.get("name") or "")) or fridge_add_name(text)
+        name = clean_add_name(str(extracted.get("name") or "")) or fridge_add_name(text)
         if not name:
             return _ask("请告诉我要添加的食材名称。")
         args = {
             "name": name,
             # 数量、位置和分类都只是待确认默认值，原始添加工具尚未执行。
             "quantity": fridge_quantity(extracted.get("quantity")),
-            "location": extracted.get("location") if extracted.get("location") in _LOCATIONS else "冷藏",
+            "location": extracted.get("location") if extracted.get("location") in LOCATIONS else "冷藏",
             "category": await infer_fridge_category(name, str(extracted.get("category") or "")),
         }
         if extracted.get("expiry_date"):
@@ -348,15 +348,15 @@ async def prepare_write(
             # 只继承同动作的数字 id，草稿中的名称、页面序号或件数不能直接充当主键。
             draft_ids = [int(item_id) for item_id in draft.get("item_ids") or [] if str(item_id).isdigit()]
         # bare 表示“删掉/刚才那个”之类无新对象线索的跟进，只有这种情况才复用旧候选 id。
-        bare = fridge_delete_followup(current) and not _named_fridge_items(fridge_items, current) and not _fridge_delete_state(current)
+        bare = fridge_delete_followup(current) and not named_fridge_items(fridge_items, current) and not fridge_delete_state(current)
         hits, reason = resolve_fridge_delete(
             fridge_items,
             text,
             draft_ids=draft_ids if bare else None,
         )
         # 规则对不上且用户没给可解析名称/状态时，才让 LLM 从实时目录补语义字段。
-        if not hits and not _fridge_delete_state(text) and not _named_fridge_items(fridge_items, text):
-            extracted = _merge_extract(extracted, await _llm_extract(intent, text, catalog))
+        if not hits and not fridge_delete_state(text) and not named_fridge_items(fridge_items, text):
+            extracted = merge_extract(extracted, await llm_extract(intent, text, catalog))
             hits, reason = resolve_fridge_delete(
                 fridge_items,
                 text,
@@ -379,7 +379,7 @@ async def prepare_write(
         # 更新必须先唯一定位当前库存行，歧义时补抽取一次，再不行就追问。
         current = match_fridge_item(fridge_items, text, str(extracted.get("name") or ""))
         if current is None:
-            extracted = _merge_extract(extracted, await _llm_extract(intent, text, catalog))
+            extracted = merge_extract(extracted, await llm_extract(intent, text, catalog))
             current = match_fridge_item(fridge_items, text, str(extracted.get("name") or ""))
         if current is None:
             return _ask("没有找到对应食材，请告诉我冰箱里的具体名称。")
@@ -389,14 +389,14 @@ async def prepare_write(
             args["name"] = extracted["name"]
         if extracted.get("quantity"):
             args["quantity"] = fridge_quantity(extracted["quantity"])
-        if extracted.get("location") in _LOCATIONS:
+        if extracted.get("location") in LOCATIONS:
             args["location"] = extracted["location"]
         if extracted.get("category"):
             args["category"] = await infer_fridge_category(
                 str(extracted.get("name") or current.get("name") or ""),
                 str(extracted.get("category") or ""),
             )
-        expiry = extracted.get("expiry_date") or _parse_expiry(text)
+        expiry = extracted.get("expiry_date") or parse_expiry(text)
         if expiry:
             args["expiry_date"] = expiry
         # 只有 item_id 说明没有任何修改内容，空更新不应弹卡或调用业务层。
@@ -423,20 +423,20 @@ async def prepare_write(
             asked = _ask("请告诉我这餐吃了什么。克重不知道也可以，确认卡上会按常见份量先填。")
             asked["draft"] = {
                 "action": "log_meal",
-                "meal_type": extracted.get("meal_type") if extracted.get("meal_type") in _MEAL_EN else "",
+                "meal_type": extracted.get("meal_type") if extracted.get("meal_type") in MEAL_EN else "",
                 "foods": [],
             }
             return asked
         # 餐次非法或缺失时才用午餐默认，食物和克重已可在确认前编辑。
-        meal_type = extracted.get("meal_type") if extracted.get("meal_type") in _MEAL_EN else "lunch"
+        meal_type = extracted.get("meal_type") if extracted.get("meal_type") in MEAL_EN else "lunch"
         return _card("log_meal", {"foods": foods, "meal_type": meal_type})
 
     if action in {"clone_meal", "delete_meal"}:
         # 第一遍尽量用日期+餐次+菜名精确定位，避免跨天同名菜造成误删或误复刻。
         meal = match_meal(
             meals,
-            meal_date=str(extracted.get("meal_date") or _parse_day(text)),
-            meal_type=str(extracted.get("meal_type") or _parse_meal_type(text)),
+            meal_date=str(extracted.get("meal_date") or parse_day(text)),
+            meal_type=str(extracted.get("meal_type") or parse_meal_type(text)),
             dish_name=str(extracted.get("dish_name") or ""),
         )
         if meal is None:
@@ -444,11 +444,11 @@ async def prepare_write(
             meal = match_meal(meals, dish_name=str(extracted.get("dish_name") or ""))
         if meal is None:
             # 前两遍失败再补 LLM，减少明确记餐指令的模型开销。
-            extracted = _merge_extract(extracted, await _llm_extract(intent, text, catalog))
+            extracted = merge_extract(extracted, await llm_extract(intent, text, catalog))
             meal = match_meal(
                 meals,
-                meal_date=str(extracted.get("meal_date") or _parse_day(text)),
-                meal_type=str(extracted.get("meal_type") or _parse_meal_type(text)),
+                meal_date=str(extracted.get("meal_date") or parse_day(text)),
+                meal_type=str(extracted.get("meal_type") or parse_meal_type(text)),
                 dish_name=str(extracted.get("dish_name") or ""),
             )
         if meal is None:
@@ -457,7 +457,7 @@ async def prepare_write(
         args = {"meal_id": int(meal["meal_id"])}
         if action == "clone_meal":
             # 复刻未指定新餐次时保持原餐次，避免默认午餐改变历史语义。
-            target = extracted.get("meal_type") if extracted.get("meal_type") in _MEAL_EN else meal.get("meal_type")
+            target = extracted.get("meal_type") if extracted.get("meal_type") in MEAL_EN else meal.get("meal_type")
             args["meal_type"] = target
         return _card(action, args)
 
@@ -496,7 +496,7 @@ async def prepare_write(
         # 替换目标必须是已保存方案里的唯一真实项，预览草稿自身没有可替换的数据库 id。
         item = match_plan_item(
             plan,
-            meal_type=str(extracted.get("meal_type") or _parse_meal_type(text)),
+            meal_type=str(extracted.get("meal_type") or parse_meal_type(text)),
             dish_name=str(extracted.get("dish_name") or ""),
         )
         if item is None or not item.get("id"):

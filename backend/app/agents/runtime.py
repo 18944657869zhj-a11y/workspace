@@ -21,8 +21,9 @@ from langgraph.types import Command
 
 from app.agents.call_ctx import bind_call
 from app.agents.intent import resolve_intent
-from app.agents.write_const import WRITE_TOOLS
+from app.agents.observability.ledger import ledger_for_result
 from app.agents.write_detect import is_write_turn
+from app.agents.writes.contract import WRITE_TOOLS
 from app.llm.trace import trace_config
 
 # 完成态措辞：只有真的调用了写工具才允许出现，否则是模型自报成功。
@@ -246,6 +247,10 @@ def result_payload(result: dict[str, Any], previous_workflow: str) -> dict[str, 
     answer = last_ai_text(messages) or ""
     active = str(result.get("active_workflow") or result.get("intent") or "")
     sources, meta = sources_from_tools(messages)
+    # 决策账本随 meta 返回；构造失败时 ledger 为空字典，不影响回答与既有字段。
+    decision = ledger_for_result(result)
+    if decision:
+        meta = {**meta, "decision": decision}
     # 完成态守卫：专科agent可能自报「已记录」，但本轮没有写工具返回就一律不认。
     if claimed_write_without_commit(answer, messages):
         answer = "我还没有执行这项修改。请确认要添加、修改或删除什么，我会先给你确认卡。"

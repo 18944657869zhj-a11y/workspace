@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from app.agents.intent_bert import MIN_CONFIDENCE, _bundle, predict_intent
 from app.agents.memory import is_chitchat
+from app.agents.writes.contract import WRITE_FLOWS
+from app.agents.writes.policy import is_ack_confirmation
 from app.llm.json import invoke_structured
 
 # 助手可进入的专科意图；路由结果必须落在这个集合里
@@ -86,11 +88,7 @@ _PLAN = re.compile(r"(膳食方案|一周方案|换一餐|生成方案)")
 _KITCHEN = re.compile(r"(吃什么|菜谱|烹饪|怎么做|盲盒|清库存|今晚吃)")
 _SHIYUN = re.compile(r"(食韵|古籍菜谱)")
 _GUIDE = re.compile(r"(膳食指南|每天吃多少盐|食品安全|能不能吃)")
-# 写流程中的短确认句，延续上一轮专科
-# 先剥离空白和中英文标点再整句匹配，避免"好的，那今天吃什么"被误当成纯确认。
-_ACK = re.compile(r"^(确定|确认|好的|是的|可以|行)$")
-# 只有这些专科存在跨轮写确认；闲聊或指南中的"可以"不应延续成业务写入。
-_WRITE_FLOWS = frozenset({"fridge_status", "meals", "profile", "meal_plan", "nutrition"})
+# 写流程集合与短确认句口径统一由 writes/contract.py、writes/policy.py 维护。
 
 
 def rule_route(message: str, previous_workflow: str = "") -> Intent | None:
@@ -99,12 +97,11 @@ def rule_route(message: str, previous_workflow: str = "") -> Intent | None:
     # 空输入没有可分类语义，使用指南作为稳定默认节点，而不是随机沿用上次写流程。
     if not text:
         return "guide"
-    ack = re.sub(r"[\s，。！？、,.!?~～]", "", text)
     # 确认短句本身没有业务词，必须借上轮工作流回到原专科，后续由 checkpoint 处理真实确认。
-    if previous_workflow in _WRITE_FLOWS and _ACK.match(ack):
+    if previous_workflow in WRITE_FLOWS and is_ack_confirmation(text):
         return previous_workflow  # type: ignore[return-value]
     # 用户质疑上一轮改删是否成功时仍留在原写流程，避免"没变啊"被判成营养或闲聊。
-    if previous_workflow in _WRITE_FLOWS and _CONTRADICTION.search(text):
+    if previous_workflow in WRITE_FLOWS and _CONTRADICTION.search(text):
         return previous_workflow  # type: ignore[return-value]
     # 安全和固定入口优先于一切业务关键词，防止"给我开药并记一餐"误入记餐。
     if _MEDICAL.search(text):
@@ -169,13 +166,12 @@ def _hard_route(message: str, previous_workflow: str = "") -> Intent | None:
     # 档案体重变化和写流程质疑句由确定性规则锁定专科，不能被 BERT 判成营养。
     if intent == "profile":
         return "profile"
-    if previous_workflow in _WRITE_FLOWS and _CONTRADICTION.search(message or ""):
+    if previous_workflow in WRITE_FLOWS and _CONTRADICTION.search(message or ""):
         return previous_workflow  # type: ignore[return-value]
     if not (message or "").strip():
         return "guide"
-    ack = re.sub(r"[\s，。！？、,.!?~～]", "", (message or "").strip())
     # 再查一次确认句是因为 rule_route 返回的原专科不在上面的固定边界集合中。
-    if previous_workflow in _WRITE_FLOWS and _ACK.match(ack):
+    if previous_workflow in WRITE_FLOWS and is_ack_confirmation(message or ""):
         return previous_workflow  # type: ignore[return-value]
     return None
 
@@ -200,13 +196,13 @@ def resolve_intent(
         if pred and pred.get("intent") in INTENTS and float(pred.get("confidence") or 0) >= MIN_CONFIDENCE:
             intent = pred["intent"]
             # 写流程中的口误容易被判成医疗；本句没有硬医疗词时优先保住未完成业务流程。
-            if intent == "refuse_or_handoff" and previous in _WRITE_FLOWS and not _MEDICAL.search(message or ""):
+            if intent == "refuse_or_handoff" and previous in WRITE_FLOWS and not _MEDICAL.search(message or ""):
                 return previous  # type: ignore[return-value]
             return intent  # type: ignore[return-value]
         # 模型包可用但预测不足时不再重复跑规则，直接进入语义分类兜底。
         # 与下面无 BERT 分支保持一致：写流程中的跟进句不能被模型判成医疗而跳分支。
         decided = llm_route(message, previous)
-        if decided == "refuse_or_handoff" and previous in _WRITE_FLOWS and not _MEDICAL.search(message or ""):
+        if decided == "refuse_or_handoff" and previous in WRITE_FLOWS and not _MEDICAL.search(message or ""):
             return previous  # type: ignore[return-value]
         return decided
 
@@ -214,6 +210,6 @@ def resolve_intent(
     intent = rule_route(message, previous) or llm_route(message, previous)
     # 记餐进行中的口误不能被模型判成求医，除非本句真有医疗词。
     # 真正的医疗词已在 _hard_route 提前返回，因此这里只修正模型误报，不放宽医疗硬边界。
-    if intent == "refuse_or_handoff" and previous in _WRITE_FLOWS and not _MEDICAL.search(message or ""):
+    if intent == "refuse_or_handoff" and previous in WRITE_FLOWS and not _MEDICAL.search(message or ""):
         return previous  # type: ignore[return-value]
     return intent

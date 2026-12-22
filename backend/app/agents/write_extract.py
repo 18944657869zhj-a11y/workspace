@@ -9,18 +9,18 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.agents.write_detect import (
-    _ADD_VERBS,
     _MEAL_NOT_LOG,
     WriteExtract,
     is_bare_ingredient,
     write_action,
 )
+from app.agents.writes.contract import ADD_VERBS
 from app.domain.ingredient_catalog import find_ingredient
 from app.domain.models import Category
 from app.llm.json import ainvoke_structured
 
 # 添加动词后的短 token 作为候选食材名，标点和 20 字上限阻止整句都被当成名称。
-_FRIDGE_ADD_NAME = re.compile(rf"(?:{_ADD_VERBS})\s*([^\s，。！？、]{{1,20}})")
+_FRIDGE_ADD_NAME = re.compile(rf"(?:{ADD_VERBS})\s*([^\s，。！？、]{{1,20}})")
 # 泛称、指代和疑问词不是可保存的食材名，必须留给上下文回看或追问。
 _GENERIC_ADD_NAMES = frozenset(
     {
@@ -61,15 +61,15 @@ _MEAL_CN = {
     "加餐": "snack",
     "下午餐": "snack",
 }
-_MEAL_EN = set(_MEAL_CN.values())
+MEAL_EN = set(_MEAL_CN.values())
 # 位置和分类使用固定枚举，未识别值不能原样传入业务写工具。
-_LOCATIONS = ("冷藏", "冷冻", "常温")
+LOCATIONS = ("冷藏", "冷冻", "常温")
 _FRIDGE_CATEGORIES = ("谷薯", "蔬果", "肉蛋", "豆奶", "其他")
 # 食材库归为 OTHER 时，再用名称和别名中的豆奶特征做细分兜底。
 _DOUNAI_MARKS = ("奶", "豆腐", "豆浆", "黄豆", "豆干", "奶酪")
 # 标量与增量列表分开维护，档案确认参数只包含用户实际要改的字段。
-_PROFILE_SCALARS = ("nickname", "gender", "age", "height_cm", "weight_kg", "activity_level", "goal")
-_PROFILE_LISTS = (
+PROFILE_SCALARS = ("nickname", "gender", "age", "height_cm", "weight_kg", "activity_level", "goal")
+PROFILE_LISTS = (
     "allergens_add",
     "allergens_remove",
     "avoid_foods_add",
@@ -138,7 +138,7 @@ async def infer_fridge_category(name: str, extracted: str = "") -> str:
     return known or "其他"
 
 
-def _clean_add_name(raw: str) -> str:
+def clean_add_name(raw: str) -> str:
     # 去掉句尾方位、语气和助词，避免把“牛奶吗”保存成食材名。
     name = re.sub(r"(到冰箱|进冰箱|里|吗|呢|吧|啊|呀)$", "", (raw or "").strip())
     name = name.strip(" 的")
@@ -156,13 +156,13 @@ def fridge_add_name(text: str) -> str:
     last = blob.splitlines()[-1]
     # 最近一行优先，避免上一轮食材名覆盖本轮明确添加对象。
     named = _FRIDGE_ADD_NAME.search(last)
-    name = _clean_add_name(named.group(1) if named else "")
+    name = clean_add_name(named.group(1) if named else "")
     if name:
         return name
     asked = ""
     # “加个”之类跟进句没有名字时，从多轮拼接文本中找最近被询问的库存名称。
     for match in re.finditer(r"(?:有没有|有)\s*([^\s，。！？]{1,12})", blob):
-        token = _clean_add_name(match.group(1))
+        token = clean_add_name(match.group(1))
         if token:
             asked = token
     if asked:
@@ -179,7 +179,7 @@ def _bare_name_in_line(line: str) -> str:
     # 去掉「新增食材：」等摘要前缀后按标点切段；数量、日期等字段段不作为食材名。
     text = re.sub(r"^(?:新增|添加|写入|录入)?(?:食材|物品|食物)?[：:]\s*", "", (line or "").strip())
     for part in re.split(r"[，,；;。]", text):
-        token = _clean_add_name(part)
+        token = clean_add_name(part)
         if not token or not is_bare_ingredient(token):
             continue
         if re.search(r"(数量|到期|保质|过期|\d)", token):
@@ -233,7 +233,7 @@ def _fridge_delete_count(text: str) -> int | None:
     return int(raw) if raw.isdigit() else _COUNT_WORD.get(raw)
 
 
-def _fridge_delete_state(text: str) -> str:
+def fridge_delete_state(text: str) -> str:
     blob = text or ""
     # “快过期/临期”先于“过期”判断，避免子串命中把临期误归为已过期。
     if re.search(r"(临期|快过期|快坏)", blob):
@@ -243,7 +243,7 @@ def _fridge_delete_state(text: str) -> str:
     return ""
 
 
-def _named_fridge_items(items: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+def named_fridge_items(items: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
     # 批量删除按名称可返回多行，因此与 match_fridge_item 的唯一对象语义分开。
     names = sorted({str(row["name"]) for row in items if row.get("name")}, key=len, reverse=True)
     taken = text or ""
@@ -287,8 +287,8 @@ def resolve_fridge_delete(
 ) -> tuple[list[dict[str, Any]], str]:
     """按当前库存解析要删的条目。对不上时第二项是追问，不返回猜测结果。"""
     # 对象解析优先级：明确名称 > 状态集合 > 未完成的草稿 id > 唯一单项匹配。
-    named = _named_fridge_items(items, text)
-    want_state = _fridge_delete_state(text) or (state if state in {"expired", "expiring"} else "")
+    named = named_fridge_items(items, text)
+    want_state = fridge_delete_state(text) or (state if state in {"expired", "expiring"} else "")
     want_count = _fridge_delete_count(text)
     # 当前话没重复数量时才继承模型/草稿 count，避免旧数量覆盖最新表达。
     if want_count is None and isinstance(count, int) and count > 0:
@@ -395,12 +395,12 @@ def relative_weight_kg(text: str) -> float | None:
 
 
 def _iso_date(text: str) -> str:
-    # 仅抽取完整 ISO 日期，其它中文日期由 _parse_day 显式处理。
+    # 仅抽取完整 ISO 日期，其它中文日期由 parse_day 显式处理。
     found = re.search(r"(\d{4}-\d{2}-\d{2})", text or "")
     return found.group(1) if found else ""
 
 
-def _parse_day(text: str, *, default: date | None = None) -> str:
+def parse_day(text: str, *, default: date | None = None) -> str:
     # 相对日期统一在服务端换算成账本使用的 YYYY-MM-DD，不让模型自行猜今天。
     today = date.today()
     if "前天" in text:
@@ -418,19 +418,19 @@ def _parse_day(text: str, *, default: date | None = None) -> str:
     return default.isoformat() if default else ""
 
 
-def _parse_meal_type(text: str) -> str:
+def parse_meal_type(text: str) -> str:
     # 中文别名优先映射，英文枚举用于兼容模型或前端的直接输入。
     for label, value in _MEAL_CN.items():
         if label in (text or ""):
             return value
     lowered = (text or "").lower()
-    for value in _MEAL_EN:
+    for value in MEAL_EN:
         if value in lowered:
             return value
     return ""
 
 
-def _parse_expiry(text: str) -> str:
+def parse_expiry(text: str) -> str:
     # 到期日只接受明确的今天/明天或 ISO 日期，避免把普通数量数字解释成日期。
     if "明天" in text:
         return (date.today() + timedelta(days=1)).isoformat()
@@ -534,25 +534,25 @@ def rule_extract(intent: str, text: str, forced_action: str = "") -> dict[str, A
     data["action"] = action
     if intent == "fridge_status":
         if action == "update_fridge_item":
-            data["expiry_date"] = _parse_expiry(blob)
+            data["expiry_date"] = parse_expiry(blob)
             # 数量保留单位文本，真正生成参数时再由 fridge_quantity 规范化。
             qty = re.search(r"(\d+\s*(?:个|份|克|g|盒|袋|瓶))", blob)
             if qty:
                 data["quantity"] = qty.group(1)
-            for loc in _LOCATIONS:
+            for loc in LOCATIONS:
                 if loc in blob:
                     data["location"] = loc
         elif action == "add_fridge_item":
             # 纯食材名整句就是名字；「加个X」才走动词后取词，避免依赖 LLM 补抽取。
             data["name"] = blob if is_bare_ingredient(blob) else fridge_add_name(blob)
             # 只有明确谈保质期/到期时才把相对日期当作到期日，减少无关日期的误抽取。
-            data["expiry_date"] = _parse_expiry(blob) if re.search(r"(保质期|到期|过期)", blob) else ""
+            data["expiry_date"] = parse_expiry(blob) if re.search(r"(保质期|到期|过期)", blob) else ""
             qty = re.search(r"(\d+\s*(?:个|份|克|g|盒|袋|瓶))", blob)
             if qty:
                 data["quantity"] = qty.group(1)
     elif intent == "meals":
-        data["meal_type"] = _parse_meal_type(blob)
-        data["meal_date"] = _parse_day(blob)
+        data["meal_type"] = parse_meal_type(blob)
+        data["meal_date"] = parse_day(blob)
         data["foods"] = foods_from_meal_text(blob)
         # 用户明确要记餐但没报餐次时使用午餐作为可编辑默认值，而不是阻塞整个流程。
         if action == "log_meal" and not data["meal_type"]:
@@ -582,14 +582,14 @@ def rule_extract(intent: str, text: str, forced_action: str = "") -> dict[str, A
                 data["allergens_add"] = [token]
     elif intent == "meal_plan":
         if action == "apply_replace_plan_item":
-            data["meal_type"] = _parse_meal_type(blob)
+            data["meal_type"] = parse_meal_type(blob)
         elif action == "preview_meal_plan":
             # 含“周”生成周方案，否则日方案；真正保存仍等待确认卡。
             data["plan_type"] = "week" if "周" in blob else "day"
     return data
 
 
-def _needs_llm(intent: str, extracted: dict[str, Any], text: str) -> bool:
+def needs_llm(intent: str, extracted: dict[str, Any], text: str) -> bool:
     # 该守卫控制模型补抽取成本：规则结果足够时不额外调用 LLM。
     action = extracted.get("action") or ""
     # 无动作可能是复杂写句，需要模型区分查询与写入。
@@ -604,7 +604,7 @@ def _needs_llm(intent: str, extracted: dict[str, Any], text: str) -> bool:
         return True
     # 档案空 patch 没有业务意义，任一标量或增量列表存在才可跳过补抽取。
     if action == "patch_profile" and not any(
-        extracted.get(key) not in (None, "", []) for key in (*_PROFILE_SCALARS, *_PROFILE_LISTS)
+        extracted.get(key) not in (None, "", []) for key in (*PROFILE_SCALARS, *PROFILE_LISTS)
     ):
         return True
     if intent == "fridge_status" and action in {"delete_fridge_item", "update_fridge_item"}:
@@ -613,7 +613,7 @@ def _needs_llm(intent: str, extracted: dict[str, Any], text: str) -> bool:
     return False
 
 
-async def _llm_extract(intent: str, text: str, catalog: str) -> dict[str, Any]:
+async def llm_extract(intent: str, text: str, catalog: str) -> dict[str, Any]:
     try:
         # catalog 是当前用户的真实对象摘要，供模型理解名称和日期；禁止它填写数据库 id。
         data = await ainvoke_structured(
@@ -635,7 +635,7 @@ async def _llm_extract(intent: str, text: str, catalog: str) -> dict[str, Any]:
         return {}
 
 
-def _merge_extract(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+def merge_extract(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     # base 是规则或已有结果，extra 只补缺；模型不得覆盖确定性解析出的数字、名称和动作。
     out = dict(base)
     for key, value in (extra or {}).items():

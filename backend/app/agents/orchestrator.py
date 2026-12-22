@@ -16,30 +16,18 @@ from app.agents.catalog import SPECIALISTS, tools_for
 from app.agents.intent import resolve_intent
 from app.agents.query_flow import make_load_node
 from app.agents.runtime import last_user_text
+from app.agents.safety.responses import LABEL_TEXT, NO_PENDING_TEXT, REFUSE_TEXT
 from app.agents.specialist import init_specialist_agent
 from app.agents.state import AssistantState
 from app.agents.write_detect import (
     fridge_delete_followup,
-    is_ack_confirmation,
     is_query_turn,
     is_write_turn,
     write_action,
 )
-from app.agents.write_const import WRITE_TOOLS
 from app.agents.write_flow import last_write_draft, run_write
-
-# 医疗类问题不进专科，直接给固定拒答
-_REFUSE_TEXT = (
-    "这个问题更偏医疗诊断或处方建议，我没法替代医生或临床营养师。"
-    "日常吃喝可以继续问我；涉及疾病治疗、用药、检验解读，请咨询正规医疗机构。"
-)
-# 配料表必须拍照，对话通道收不到图片
-_LABEL_TEXT = (
-    "配料表和食查查需要拍照识别，助手对话里不能收图片。"
-    "请到首页「配料/进口」入口上传照片，我会按你的过敏原和忌口做拦截。"
-)
-# 确认句没有待确认卡时的固定答复：不让专科编造「写入失败」的原因
-_NO_PENDING_TEXT = "当前没有待确认的修改。请告诉我要添加、修改或删除什么，我会先给你确认卡。"
+from app.agents.writes.contract import WRITE_TOOLS
+from app.agents.writes.policy import is_ack_confirmation
 
 # 按 checkpointer 对象 id 缓存已编译图，避免每轮重新 compile
 # 图结构可复用，但当前用户工具不能复用；每轮 build 都会先重新 bind_call，再返回缓存图。
@@ -147,7 +135,7 @@ def _no_pending_node(state: AssistantState) -> dict[str, Any]:
     """确认句无待确认卡时的固定答复节点：不跑模型，避免编造写入失败原因。"""
     # 复用统一结果提取路径，回答由程序生成而非模型自由发挥。
     return {
-        "messages": [AIMessage(content=_NO_PENDING_TEXT)],
+        "messages": [AIMessage(content=NO_PENDING_TEXT)],
         "intent": "write_no_pending",
         "active_workflow": "write_no_pending",
     }
@@ -179,7 +167,7 @@ def _refuse_node(state: AssistantState) -> dict[str, Any]:
     """固定拒答节点：不调模型，直接返回医疗边界说明。"""
     # 固定 AIMessage 让运行时仍走统一的结果提取与账本保存，不需要专用返回协议。
     return {
-        "messages": [AIMessage(content=_REFUSE_TEXT)],
+        "messages": [AIMessage(content=REFUSE_TEXT)],
         "intent": "refuse_or_handoff",
         "active_workflow": "refuse_or_handoff",
     }
@@ -189,7 +177,7 @@ def _label_node(state: AssistantState) -> dict[str, Any]:
     """固定引导节点：配料表请用户去首页拍照入口。"""
     # 对话图没有图片输入通道，因此这里只导航，不构造虚假的视觉工具调用。
     return {
-        "messages": [AIMessage(content=_LABEL_TEXT)],
+        "messages": [AIMessage(content=LABEL_TEXT)],
         "intent": "label",
         "active_workflow": "label",
     }

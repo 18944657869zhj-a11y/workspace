@@ -9,7 +9,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.agents.write_const import WRITE_TOOLS
+from app.agents.writes.contract import ADD_VERBS, WRITE_FLOWS, WRITE_TOOLS
+from app.agents.writes.policy import is_ack_confirmation
 from app.infra.cache import cache_get, cache_set
 from app.llm.json import ainvoke_structured
 
@@ -18,9 +19,8 @@ from app.llm.json import ainvoke_structured
 _FRIDGE_DELETE = re.compile(r"(删除|删掉|删了|丢掉|去掉|移除|不要了|没删|没有删)")
 # 修改词用于进入 update 流程，具体修改字段由 write_extract 再解析。
 _FRIDGE_UPDATE = re.compile(r"(改成|改为|改一下|更新|修改|没改)")
-# 添加动词抽成片段供意图正则和食材名抽取共用，避免两套关键词口径不一致。
-_ADD_VERBS = r"加一份|加一个|加个|加份|加点|加一点|添加|加上|放进去|放入|放进|加进去|加进"
-_FRIDGE_ADD = re.compile(rf"({_ADD_VERBS}|没加|没有加)")
+# 添加动词片段由 writes/contract.py 统一维护，供意图正则和食材名抽取共用。
+_FRIDGE_ADD = re.compile(rf"({ADD_VERBS}|没加|没有加)")
 # 餐食删除只识别明确删除词，目标餐次由历史记录唯一匹配后才可确认。
 _MEAL_DELETE = re.compile(r"(删除|删掉|删了|去掉)")
 # 记餐：明确说记，或餐次+克重，或「午饭吃了」
@@ -50,8 +50,6 @@ _BARE_EXCLUDE = re.compile(
     r"(什么|怎么|多少|有没有|哪些|如何|为什么|吗|呢|吧|啊|呀|确认|确定|好的|是的|可以|谢谢|你好|再见"
     r"|买|放|把|给|帮|有|在|了|和|跟|请|要|这|那|我|你)"
 )
-# 只有这些意图允许进入写分类；厨房、指南等专科即使出现“加”也不会在这里获得写权限。
-_WRITE_FLOWS = frozenset({"fridge_status", "meals", "profile", "meal_plan", "nutrition"})
 # 模型可提交的落库动作严格等于共享写工具白名单，preview 等只读动作不在其中。
 _WRITE_ACTIONS = frozenset(WRITE_TOOLS)
 
@@ -152,12 +150,6 @@ def write_action(intent: str, text: str) -> str:
     return ""
 
 
-def is_ack_confirmation(text: str) -> bool:
-    """用户短确认句（确认/好的/可以…）：没有待确认卡时要明确回绝，不让模型编失败原因。"""
-    ack = re.sub(r"[\s，。！？、,.!?~～]", "", (text or "").strip())
-    return bool(re.fullmatch(r"(确定|确认|好的|是的|可以|行|嗯|ok|OK|嗯嗯)", ack))
-
-
 def is_write_turn(intent: str, text: str) -> bool:
     """本轮是否命中写动作。流式隐藏中间文本时用。"""
     # 这里只使用确定性规则来控制中间文本可见性，最终是否弹卡仍由完整写流程判断。
@@ -218,7 +210,7 @@ def _classify_prompt() -> str:
 async def classify_write(intent: str, text: str, user_id: int = 0, cache_text: str = "") -> dict[str, Any]:
     """关键词没命中时，用上下文判断要不要改数据。"""
     # 非写专科直接返回否定，不访问 Redis 或模型，保持查询链低延迟。
-    if intent not in _WRITE_FLOWS:
+    if intent not in WRITE_FLOWS:
         return {"write": False, "action": ""}
     # cache_text 可用当前短句作键，而 text 可带必要的近期上下文参与抽取。
     key = decide_cache_key(user_id, cache_text or text)
