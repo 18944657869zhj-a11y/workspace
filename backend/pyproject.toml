@@ -29,6 +29,11 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+intent = [
+    "torch>=2.2.0",
+    "transformers>=4.40.0",
+    "scikit-learn>=1.4.0",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

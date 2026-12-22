@@ -2,6 +2,7 @@
 
 规则：
 - agents/* 不得 import modules.*（工具由 modules 注入）
+- agents/* 可以 import app.tools.draft 这类双方共用的适配函数
 - 叶子模块的 service/repository 不得 import 编排模块
 """
 

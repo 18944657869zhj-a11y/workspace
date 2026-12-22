@@ -12,6 +12,9 @@ from socket import create_connection
 from typing import Any
 from urllib.parse import urlparse
 
+from app.agents.intent_bert import warmup_bert
+from app.llm.chat import warmup_fast_chat_model
+from app.rag.vector_store import warmup_embeddings
 from app.common.exceptions import AppException
 from app.common.response import failure
 from app.core.config import get_settings
@@ -45,7 +48,15 @@ async def lifespan(app: FastAPI):
     """启动时建表（幂等）。数据库不可用则启动失败，避免带病运行。"""
     logger.info("应用启动中：%s", settings.app_name)
     init_db()
-    logger.info("数据库就绪，服务可接收请求")
+    bert_ok = warmup_bert()
+    embed_ok = warmup_embeddings()
+    fast_ok = warmup_fast_chat_model()
+    logger.info(
+        "数据库就绪，BERT=%s embedding=%s 小模型=%s，服务可接收请求",
+        "已加载" if bert_ok else "未加载",
+        "已加载" if embed_ok else "未加载",
+        "已加载" if fast_ok else "未加载",
+    )
     async with checkpointer_lifespan() as saver:
         app.state.checkpointer = saver
         yield

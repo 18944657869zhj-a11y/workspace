@@ -11,3 +11,6 @@ def _isolate_profile_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.modules.profile.service.cache_get", lambda *a, **k: None)
     monkeypatch.setattr("app.modules.profile.service.cache_set", lambda *a, **k: None)
     monkeypatch.setattr("app.modules.profile.service.cache_delete", lambda *a, **k: None)
+    from app.agents.orchestrator import _GRAPH_CACHE
+
+    _GRAPH_CACHE.clear()

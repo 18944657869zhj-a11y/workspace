@@ -13,7 +13,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from app.llm.json import invoke_json, invoke_vision_json
+from app.llm.json import invoke_structured, invoke_vision_json
 
 
 class LabelExplainOut(BaseModel):
@@ -244,19 +244,19 @@ def _explain_node(state: LabelState) -> LabelState:
     advice = "配料表整体可控，注意适量食用。" if state["verdict"] == "推荐" else "存在高糖/高钠或添加剂风险，建议控制频次与份量。"
 
     try:
-        data = invoke_json(
+        data = invoke_structured(
+            LabelExplainOut,
             "你是食品安全顾问，只能基于给定事实做通俗解读和一句口语化辣评，禁止更改已给出的 verdict/score。",
             f"配料：{state.get('ingredients', [])}\n"
             f"规则评估：{state.get('rule_risks', [])}\n"
             f"亮点：{state.get('good_points', [])}\n"
             f"结论：{state['verdict']}（{state['score']}/10）",
             feature="label_explain",
-            schema=LabelExplainOut,
         )
-        if data.get("summary"):
-            summary = str(data["summary"]).strip()
-        if data.get("advice"):
-            advice = str(data["advice"]).strip()
+        if data.summary:
+            summary = str(data.summary).strip()
+        if data.advice:
+            advice = str(data.advice).strip()
     except Exception:  # noqa: BLE001
         pass
 

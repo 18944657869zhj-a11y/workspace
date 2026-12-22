@@ -14,7 +14,7 @@ from app.modules.auth.security import (
     verify_password,
 )
 from app.modules.profile.service import compute_daily_targets
-from app.modules.kitchen.label_flow import expand_compound_ingredients, run_label_check
+from app.modules.kitchen.label_flow import LabelExplainOut, expand_compound_ingredients, run_label_check
 
 
 def test_password_hash_and_verify() -> None:
@@ -62,7 +62,7 @@ def test_label_flow_allergen_hard_block_skips_explain() -> None:
     }
     with (
         patch("app.modules.kitchen.label_flow.invoke_vision_json", return_value=fake_extract),
-        patch("app.modules.kitchen.label_flow.invoke_json") as mock_explain,
+        patch("app.modules.kitchen.label_flow.invoke_structured") as mock_explain,
     ):
         result = run_label_check(b"fake-img", user_allergens=["花生"])
 
@@ -81,7 +81,10 @@ def test_label_flow_safe_path_runs_evaluate_and_explain() -> None:
     }
     with (
         patch("app.modules.kitchen.label_flow.invoke_vision_json", return_value=fake_extract),
-        patch("app.modules.kitchen.label_flow.invoke_json", return_value={"summary": "配料干净", "advice": "推荐购买"}),
+        patch(
+            "app.modules.kitchen.label_flow.invoke_structured",
+            return_value=LabelExplainOut(summary="配料干净", advice="推荐购买"),
+        ),
     ):
         result = run_label_check(b"fake-img", user_allergens=["花生"])
 

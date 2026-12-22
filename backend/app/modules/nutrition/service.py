@@ -12,7 +12,7 @@ from app.common.exceptions import AppException
 from app.domain.models import NutritionFacts
 from app.domain.nutrition import balance_score
 from app.infra.tables import WeeklyReport as WeeklyReportRow
-from app.llm.json import invoke_json
+from app.llm.json import invoke_structured
 from app.modules.meals.repository import MealRepository
 from app.modules.nutrition.schemas import AdviceOut, WeeklyReportOut
 from app.modules.profile.service import ProfileService
@@ -150,8 +150,8 @@ _ADVICE_SYSTEM = (
 )
 
 
-def build_advice(summary: dict[str, Any]) -> dict[str, Any]:
-    """当天摄入 + 指南检索 → 改进建议（纯函数，不占数据库连接）。"""
+def advice_facts(summary: dict[str, Any]) -> dict[str, Any]:
+    """当天摄入 + 指南检索片段，不生成建议正文。助手预取走这里。"""
     achievement = summary["achievement"]
     gaps = [key for key, pct in achievement.items() if pct < 80]
     query = "补充 " + "、".join(LABELS[key] for key in gaps) if gaps else "平衡膳食 三餐搭配"
@@ -163,43 +163,56 @@ def build_advice(summary: dict[str, Any]) -> dict[str, Any]:
             f"知识库检索失败（Milvus 是否已启动？）：{exc}", code=50300, status_code=503
         ) from exc
 
+    return {
+        "date": summary["date"],
+        "achievement": achievement,
+        "gaps": gaps,
+        "summary": summary,
+        "sources": [
+            {
+                "ref": ref,
+                "source": hit.source,
+                "section": hit.section,
+                "snippet": hit.text,
+                "score": hit.score,
+            }
+            for ref, hit in enumerate(hits, start=1)
+        ],
+    }
+
+
+def build_advice(summary: dict[str, Any]) -> dict[str, Any]:
+    """当天摄入 + 指南检索 → 改进建议（纯函数，不占数据库连接）。"""
+    facts = advice_facts(summary)
+    hits = facts["sources"]
     context = "\n\n".join(
-        f"[{ref}] 《{hit.source}》· {hit.section}\n{hit.text}"
-        for ref, hit in enumerate(hits, start=1)
+        f"[{item['ref']}] 《{item['source']}》· {item['section']}\n{item['snippet']}"
+        for item in hits
     )
     intake = "，".join(
         f"{LABELS[key]} {summary['actual'][key]:.0f}/{summary['target'][key]}" for key in LABELS
     )
     try:
-        data = invoke_json(
+        data = invoke_structured(
+            AdviceOut,
             _ADVICE_SYSTEM,
             f"今日摄入（能量 kcal，其余 g）：{intake}。"
             f"食材种类 {summary['ingredient_variety']['current']} 种，"
             f"目标 {summary['ingredient_variety']['target']} 种。\n\n资料片段：\n{context}",
             feature="nutrition_advice",
-            schema=AdviceOut,
         )
     except Exception as exc:  # noqa: BLE001
         raise AppException(f"建议生成失败：{exc}", code=50000, status_code=500) from exc
 
-    advice = str(data.get("advice", "")).strip()
+    advice = str(data.advice or "").strip()
     if not advice:
         raise AppException("模型没有返回有效建议，请重试", code=50000, status_code=500)
 
     return {
         "date": summary["date"],
-        "achievement": achievement,
+        "achievement": facts["achievement"],
         "advice": advice,
-        "sources": [
-            {
-                "ref": ref,
-                "source": hits[ref - 1].source,
-                "section": hits[ref - 1].section,
-                "snippet": hits[ref - 1].text,
-                "score": hits[ref - 1].score,
-            }
-            for ref in valid_refs(data.get("used"), len(hits))
-        ],
+        "sources": [item for item in hits if item["ref"] in set(valid_refs(data.used, len(hits)))],
     }
 
 
@@ -243,17 +256,17 @@ def build_weekly_report(trend_data: dict[str, Any]) -> dict[str, Any]:
         tips.append("建议增加深色蔬菜、豆制品和杂粮薯类，冲刺每周 25 种食材目标。")
 
     try:
-        ai = invoke_json(
+        ai = invoke_structured(
+            WeeklyReportOut,
             "你是营养周报分析师，依据《中国居民膳食指南（2022）》给出简洁具体的下周饮食调整建议。"
             "输出 summary（100 字内）与 next_week_tips（最多 3 条）。",
             f"本周统计：{summary_text}；超标项：{over_items or '无'}；不足项：{under_items or '无'}。",
             feature="nutrition_weekly",
-            schema=WeeklyReportOut,
         )
-        if ai.get("summary"):
-            summary_text = str(ai["summary"]).strip()
-        if isinstance(ai.get("next_week_tips"), list) and ai["next_week_tips"]:
-            tips = [str(x).strip() for x in ai["next_week_tips"][:3] if str(x).strip()]
+        if ai.summary:
+            summary_text = str(ai.summary).strip()
+        if ai.next_week_tips:
+            tips = [str(x).strip() for x in ai.next_week_tips[:3] if str(x).strip()]
     except Exception:  # noqa: BLE001
         pass
 

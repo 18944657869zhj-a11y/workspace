@@ -143,3 +143,38 @@ def test_rerank_degrades_to_hybrid_order(monkeypatch) -> None:
 
     monkeypatch.setattr(retriever.urllib.request, "urlopen", boom)
     assert retriever.rerank("问题", hits) == hits
+
+
+def test_observe_span_noop_without_langfuse(monkeypatch) -> None:
+    from app.llm import trace
+
+    monkeypatch.setattr(trace, "_handler", lambda: None)
+    with trace.observe_span("rag_search", as_type="retriever", input="问") as span:
+        assert span is None
+        trace.set_span_output(span, {"ok": True})
+
+
+def test_retrieve_returns_sources_without_answer(monkeypatch) -> None:
+    from app.modules.knowledge.schemas import AskIn
+    from app.modules.knowledge.service import KnowledgeService
+    from app.rag.retriever import Hit
+
+    monkeypatch.setattr(
+        "app.modules.knowledge.service.search",
+        lambda question, top_k: [
+            Hit(text="每天食盐不超过5g。", section="准则", source="指南", score=0.8, snippet="每天食盐不超过5g。")
+        ],
+    )
+    out = KnowledgeService().retrieve(AskIn(question="每天吃多少盐", top_k=4))
+    assert "answer" not in out
+    assert out["refused"] is False
+    assert out["sources"][0]["snippet"] == "每天食盐不超过5g。"
+
+
+def test_traced_embeddings_keep_inner_vector(monkeypatch) -> None:
+    from app.llm import trace
+    from app.rag.vector_store import _TracedEmbeddings
+
+    monkeypatch.setattr(trace, "_handler", lambda: None)
+    inner = type("Inner", (), {"embed_query": lambda self, text: [0.2, 0.4]})()
+    assert _TracedEmbeddings(inner).embed_query("油腻") == [0.2, 0.4]

@@ -1,0 +1,57 @@
+---
+description: 禁止纯转发、重复封装和同类二次生成
+globs: backend/**/*.py
+alwaysApply: false
+---
+
+# 不要再包一层
+
+调用方直接使用真正干活的函数。只换名字、补无用参数、或把返回值再 dump 一次的封装一律不要加。
+
+## 纯转发
+
+函数体几乎只是调用另一个函数时，删掉这一层，调用处直接用原函数。
+
+```python
+# BAD
+def invoke_json(system, user, *, feature="chat", schema=None):
+    return invoke_structured(schema, system, user, feature=feature).model_dump()
+
+async def should_hide_write_stream(packed, *, user_id=0, session_id="", **kwargs):
+    return hide_write_stream(packed, **kwargs)
+
+def _plan_draft(self, raw):
+    return plan_draft(raw)
+
+# GOOD
+data = invoke_structured(AdviceOut, system, user, feature="nutrition_advice")
+advice = data.advice
+hide = hide_write_stream(packed, forced_intent=forced_intent)
+draft = plan_draft(raw)
+```
+
+同类还有：`_graph` 只转 `build_assistant_graph`，`bert_ready` 只判断 `_bundle() is not None`，模块把另一模块的函数再导出一遍。
+
+## 重复实现
+
+同一段逻辑只留一份。方案草稿缓存、取最后一条用户话、工具调用后解析 JSON，都从共用处导入。
+
+## 二次生成
+
+助手预取节点只取事实或检索片段。最终回答只由专科生成一次。首页独立接口可以继续走完整生成。
+
+```python
+# BAD：load 里先让模型写一篇，专科再写一遍
+facts["guide"] = KnowledgeService().ask(...)
+facts["nutrition_advice"] = build_advice(summary)
+
+# GOOD
+facts["guide"] = KnowledgeService().retrieve(...)
+facts["nutrition_advice"] = advice_facts(summary)
+```
+
+## 可以保留的层
+
+- LangChain `@tool` 必须返回字符串，`_json(...)` 保留
+- 多模态结构化输出不稳定时，`invoke_vision_json` 保留
+- 写工具守卫、HITL、确认卡不是转发层

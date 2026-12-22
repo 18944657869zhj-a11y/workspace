@@ -9,20 +9,22 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.agents.orchestrator import hide_write_stream, stream_assistant
-from app.agents.write_flow import (
+from app.agents.runtime import hide_write_stream, stream_assistant
+from app.agents.write_detect import decide_cache_key, is_query_turn, is_write_turn
+from app.agents.write_extract import (
     catalog_fridge_category,
-    decide_cache_key,
     fridge_add_name,
     fridge_quantity,
     fill_meal_weights,
     foods_from_meal_text,
-    is_query_turn,
-    is_write_turn,
     match_fridge_item,
     match_meal,
-    prepare_write,
     rule_extract,
+)
+from app.agents.write_flow import (
+    last_write_draft,
+    prepare_write,
+    remember_write_draft,
     run_write,
 )
 from app.infra.cache import cache_set
@@ -30,7 +32,7 @@ from app.infra.db import Base
 from app.infra import tables  # noqa: F401
 from app.infra.tables import FridgeItem, Meal, MealItem, User
 from langchain_core.messages import HumanMessage
-from app.modules.assistant.tools import build_assistant_tools
+from app.tools.assistant import build_assistant_tools
 
 
 def _db():
@@ -340,14 +342,64 @@ def test_load_fridge_facts_without_model() -> None:
 
 
 def test_hide_write_stream_for_colloquial_delete() -> None:
+    import app.agents.runtime as runtime
+
+    assert not hasattr(runtime, "should_hide_write_stream")
     assert hide_write_stream([{"role": "user", "content": "帮我把西红柿删了"}])
     assert hide_write_stream([{"role": "user", "content": "帮我加个西红柿"}])
     assert not hide_write_stream([{"role": "user", "content": "冰箱里有什么临期的"}])
     assert not hide_write_stream([{"role": "user", "content": "冰箱里有牛奶吗"}])
 
 
+def test_nutrition_and_kitchen_load_return_facts_only(monkeypatch) -> None:
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from app.agents.query_flow import load_intent_facts
+
+    monkeypatch.setattr("app.modules.nutrition.service.search", lambda *a, **k: [])
+    monkeypatch.setattr("app.modules.kitchen.recipe_flow.search", lambda *a, **k: [])
+    monkeypatch.setattr("app.tools.kitchen.guide_text", lambda *a, **k: "少油少盐")
+    engine, db = _db()
+    try:
+        user = User(username="load_nk", password_hash="x")
+        db.add(user)
+        db.flush()
+        db.add(FridgeItem(user_id=user.id, name="黄瓜", quantity="2 根", category="蔬果"))
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        nutrition = asyncio.run(
+            load_intent_facts(
+                "nutrition",
+                {"messages": [HumanMessage(content="今天营养怎么样")]},
+                tools,
+            )
+        )
+        nutrition_fact = next(msg.content for msg in nutrition["messages"] if isinstance(msg, SystemMessage))
+        assert "nutrition_summary" in nutrition_fact
+        assert '"advice"' not in nutrition_fact
+
+        kitchen = asyncio.run(
+            load_intent_facts(
+                "kitchen",
+                {"messages": [HumanMessage(content="今晚吃什么")]},
+                tools,
+            )
+        )
+        kitchen_fact = next(msg.content for msg in kitchen["messages"] if isinstance(msg, SystemMessage))
+        assert "黄瓜" in kitchen_fact
+        assert '"recipes"' not in kitchen_fact
+        assert '"text"' not in kitchen_fact
+    finally:
+        db.close()
+        engine.dispose()
+
+
 def test_stream_write_interrupt_has_no_delta(monkeypatch) -> None:
     from langgraph.checkpoint.memory import InMemorySaver
+
+    from tests.fake_chat import ScriptedChatModel
+
+    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ScriptedChatModel())
 
     engine, db = _db()
     try:
@@ -380,7 +432,193 @@ def test_stream_write_interrupt_has_no_delta(monkeypatch) -> None:
 
         ask_events = asyncio.run(collect("帮我把冰箱里的榴莲删了", "stream-s2"))
         assert [kind for kind, _ in ask_events] == ["delta", "result"]
-        assert "没有找到对应食材" in str(ask_events[0][1])
+        assert "没有找到要删的食材" in str(ask_events[0][1])
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def _expired_fridge(db, user_id: int):
+    yesterday = date.today() - timedelta(days=1)
+    avocado = FridgeItem(
+        user_id=user_id, name="牛油果", quantity="半个", category="蔬果", expiry_date=yesterday
+    )
+    corn = FridgeItem(user_id=user_id, name="玉米", quantity="1根", category="谷薯", expiry_date=yesterday)
+    salmon = FridgeItem(
+        user_id=user_id,
+        name="三文鱼",
+        quantity="2条",
+        category="肉蛋",
+        expiry_date=date.today() + timedelta(days=30),
+    )
+    db.add_all([avocado, corn, salmon])
+    db.flush()
+    return avocado, corn, salmon
+
+
+def test_delete_two_expired_items_makes_two_cards() -> None:
+    engine, db = _db()
+    try:
+        user = User(username="expired_u", password_hash="x")
+        db.add(user)
+        db.flush()
+        avocado, corn, salmon = _expired_fridge(db, user.id)
+        tools = build_assistant_tools(db, user.id)
+        prepared = asyncio.run(
+            prepare_write(
+                intent="fridge_status",
+                text="帮我把那两个过期的删了",
+                tools=tools,
+                user_id=user.id,
+            )
+        )
+        ids = {req["args"]["item_id"] for req in prepared["interrupt"]["action_requests"]}
+        assert prepared["name"] == "delete_fridge_item"
+        assert ids == {avocado.id, corn.id}
+        assert salmon.id not in ids
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_delete_expired_count_mismatch_asks() -> None:
+    engine, db = _db()
+    try:
+        user = User(username="expired_one", password_hash="x")
+        db.add(user)
+        db.flush()
+        db.add(
+            FridgeItem(
+                user_id=user.id,
+                name="牛油果",
+                quantity="半个",
+                category="蔬果",
+                expiry_date=date.today() - timedelta(days=1),
+            )
+        )
+        db.flush()
+        prepared = asyncio.run(
+            prepare_write(
+                intent="fridge_status",
+                text="帮我把那两个过期的删了",
+                tools=build_assistant_tools(db, user.id),
+                user_id=user.id,
+            )
+        )
+        assert "件数" in prepared["ask"]
+        assert "牛油果" in prepared["ask"]
+        assert prepared["draft"]["action"] == "delete_fridge_item"
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_approve_deletes_only_expired_items(monkeypatch) -> None:
+    engine, db = _db()
+    try:
+        user = User(username="expired_ok", password_hash="x")
+        db.add(user)
+        db.flush()
+        _expired_fridge(db, user.id)
+        tools = build_assistant_tools(db, user.id)
+
+        def fake_interrupt(payload):
+            return {"decisions": [{"type": "approve"} for _ in payload["action_requests"]]}
+
+        monkeypatch.setattr("app.agents.write_flow.interrupt", fake_interrupt)
+        out = asyncio.run(
+            run_write(
+                {
+                    "user_id": user.id,
+                    "session_id": "expired-ok",
+                    "intent": "fridge_status",
+                    "messages": [HumanMessage(content="帮我把那两个过期的删了")],
+                },
+                tools,
+            )
+        )
+        left = [
+            row.name
+            for row in db.scalars(
+                select(FridgeItem).where(FridgeItem.user_id == user.id, FridgeItem.is_deleted.is_(False))
+            )
+        ]
+        assert "已按确认" in out["messages"][-1].content
+        assert left == ["三文鱼"]
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_delete_followup_reopens_expired_card(monkeypatch) -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from tests.fake_chat import ScriptedChatModel
+
+    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ScriptedChatModel())
+
+    engine, db = _db()
+    try:
+        user = User(username="expired_follow", password_hash="x")
+        db.add(user)
+        db.flush()
+        avocado, corn, _salmon = _expired_fridge(db, user.id)
+        remember_write_draft(
+            user.id,
+            "expired-follow",
+            {"action": "delete_fridge_item", "item_ids": [avocado.id, corn.id]},
+        )
+        tools = build_assistant_tools(db, user.id)
+        saver = InMemorySaver()
+
+        async def collect():
+            events = []
+            async for kind, data in stream_assistant(
+                user_id=user.id,
+                session_id="expired-follow",
+                packed_messages=[
+                    {"role": "user", "content": "帮我把那两个过期的删了"},
+                    {"role": "assistant", "content": "请确认要删的食材。"},
+                    {"role": "user", "content": "删除"},
+                ],
+                tools=tools,
+                active_workflow="fridge_status",
+                checkpointer=saver,
+                thread_id=f"{user.id}:expired-follow",
+            ):
+                events.append((kind, data))
+            return events
+
+        events = asyncio.run(collect())
+        assert [kind for kind, _ in events] == ["interrupt"]
+        ids = {req["args"]["item_id"] for req in events[0][1]["action_requests"]}
+        assert ids == {avocado.id, corn.id}
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_fridge_delete_ask_does_not_become_meal_draft() -> None:
+    engine, db = _db()
+    try:
+        user = User(username="expired_draft", password_hash="x")
+        db.add(user)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        out = asyncio.run(
+            run_write(
+                {
+                    "user_id": user.id,
+                    "session_id": "expired-draft",
+                    "intent": "fridge_status",
+                    "messages": [HumanMessage(content="帮我把冰箱里的榴莲删了")],
+                },
+                tools,
+            )
+        )
+        draft = last_write_draft(user.id, "expired-draft")
+        assert "没有找到要删的食材" in out["messages"][0].content
+        assert draft and draft.get("action") == "delete_fridge_item"
     finally:
         db.close()
         engine.dispose()

@@ -1,150 +1,141 @@
-"""对话编排（对齐保险 orchestrator）：Command 路由 + 专科 create_agent。
+"""对话编排：Command 路由 + 专科 create_agent。组图留在这里，运行时见 runtime.py。"""
 
-会话原文由调用方从 MySQL 装入；本模块负责组图、续跑未完成 checkpoint、取出可见回答。
-"""
-
+# runtime 每次运行提供当前请求工具和 saver，本文件把意图、预取节点与专科子图连成一张父图。
+# 下游 query_flow 只读事实，write_flow 通过 guarded 工具暂停确认；父图本身不直接操作数据库。
 from __future__ import annotations
 
-import json
-from collections.abc import AsyncIterator
 from typing import Any, Sequence
 
-from langchain_core.messages import (
-    AIMessage,
-    AIMessageChunk,
-    BaseMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
-from langchain_core.tools import BaseTool
+from langchain_core.messages import AIMessage
+from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
-from app.agents.fridge_status import init_fridge_agent
-from app.agents.guide import init_guide_agent
-from app.agents.intent import INTENTS, Intent, resolve_intent, rule_route
-from app.agents.query_flow import LOAD_INTENTS, make_load_node
+from app.agents.call_ctx import bind_call, current_tools
+from app.agents.catalog import SPECIALISTS, tools_for
+from app.agents.intent import resolve_intent
+from app.agents.query_flow import make_load_node
+from app.agents.runtime import last_user_text
 from app.agents.specialist import init_specialist_agent
 from app.agents.state import AssistantState
-from app.agents.write_flow import (
-    classify_write,
-    clear_write_draft,
-    is_query_turn,
-    is_write_turn,
-    last_write_draft,
-    run_write,
-)
-from app.llm.trace import trace_config
+from app.agents.write_detect import fridge_delete_followup, is_query_turn, is_write_turn
+from app.agents.write_flow import last_write_draft
 
+# 医疗类问题不进专科，直接给固定拒答
 _REFUSE_TEXT = (
     "这个问题更偏医疗诊断或处方建议，我没法替代医生或临床营养师。"
     "日常吃喝可以继续问我；涉及疾病治疗、用药、检验解读，请咨询正规医疗机构。"
 )
+# 配料表必须拍照，对话通道收不到图片
 _LABEL_TEXT = (
     "配料表和食查查需要拍照识别，助手对话里不能收图片。"
     "请到首页「配料/进口」入口上传照片，我会按你的过敏原和忌口做拦截。"
 )
-_PROMPTS = {
-    "meals": (
-        "你是膳识家记餐助手。系统消息里的当前真实数据是唯一依据。"
-        "查询时根据这些数据说明已记录的餐食，不要编造摄入数字。"
-        "用户要记餐、复刻或删除时，不要说只能查询，也不要声称已经记好；"
-        "写入由确认卡完成，确认前不会入库。克重不知道时也走确认卡，不要在对话里自行估算营养。"
-        "若菜品可能撞上过敏原或忌口，要明确告诉用户。"
-    ),
-    "nutrition": (
-        "你是膳识家营养助手。系统消息里的当前真实数据是唯一依据。"
-        "你只做查询和说明。不要编造摄入数字。"
-    ),
-    "profile": (
-        "你是膳识家档案助手。系统消息里的当前真实数据是唯一依据。"
-        "你只做查询和说明。不要漏掉未提及的字段。"
-    ),
-    "meal_plan": (
-        "你是膳识家膳食方案助手。系统消息里的当前真实数据是唯一依据。"
-        "你只做查询和说明。必须遵守过敏原和忌口。"
-    ),
-    "kitchen": (
-        "你是膳识家厨房助手。系统消息里的当前真实数据是唯一依据。"
-        "生成结果不写入饮食或冰箱。不要编造菜谱。"
-    ),
-    "shiyun": "你是膳识家食韵助手。系统消息里的当前真实数据是唯一依据，按原文与做法简洁介绍。",
-    "chitchat": (
-        "你是膳识家助手青小橙。用户在寒暄或闲聊时简短回应，并提示可以问记餐、冰箱、档案、方案、指南。"
-        "不要调用任何工具，不要检索膳食指南。"
-    ),
-}
-def _last_user_text(state: AssistantState) -> str:
-    for msg in reversed(state.get("messages") or []):
-        if isinstance(msg, HumanMessage):
-            content = msg.content
-            return content if isinstance(content, str) else str(content)
-    return ""
 
-
-def _recent_user_text(messages: list[Any], limit: int = 4) -> str:
-    texts: list[str] = []
-    for msg in messages or []:
-        if isinstance(msg, HumanMessage):
-            content = msg.content
-            texts.append(content if isinstance(content, str) else str(content))
-    return "\n".join(texts[-limit:])
+# 按 checkpointer 对象 id 缓存已编译图，避免每轮重新 compile
+# 图结构可复用，但当前用户工具不能复用；每轮 build 都会先重新 bind_call，再返回缓存图。
+_GRAPH_CACHE: dict[int, Any] = {}
 
 
 def _query_goto(intent: str) -> str:
-    return f"load_{intent}" if intent in LOAD_INTENTS else intent
+    """需要预取的意图先跳 load_*，其余直接进专科节点。"""
+    # 节点跳转完全由 SpecialistSpec.needs_load 决定，避免路由处另维护一份预取名单。
+    spec = next((item for item in SPECIALISTS if item.intent == intent), None)
+    if spec and spec.needs_load:
+        return f"load_{intent}"
+    return intent
 
 
-async def _should_write(
-    intent: str,
-    last: str,
-    recent: str,
-    user_id: int,
+def turn_intent(
+    text: str,
+    *,
+    forced: str | None = None,
+    previous_workflow: str = "",
+    user_id: int = 0,
     session_id: str = "",
-) -> bool:
-    if is_write_turn(intent, last):
-        return True
-    if is_query_turn(last):
-        if session_id:
-            clear_write_draft(user_id, session_id)
-        return False
-    if intent == "meals" and last_write_draft(user_id, session_id):
-        return True
-    decided = await classify_write(intent, last, user_id, cache_text=last)
-    return bool(decided.get("write"))
+) -> str:
+    """本轮意图：先走通用路由，再用未完成的写草稿把跟进句拉回原专科。"""
+    # 第一轮分类只依据文本和工作流；下面的草稿纠偏处理“克重多少”“刚才那个”等缺乏领域词的续句。
+    intent = resolve_intent(
+        text,
+        forced=forced,
+        previous_workflow=previous_workflow,
+    )
+    # 这里的 draft 是追问阶段的 Redis 业务草稿，不等于 checkpoint 上尚未确认的 interrupt 卡。
+    draft = last_write_draft(user_id, session_id) if session_id else None
+    fridge_draft = isinstance(draft, dict) and draft.get("action") == "delete_fridge_item"
+    # 冰箱删除还没确认时，跟进句继续走冰箱专科，避免被当成新查询
+    if fridge_draft and (fridge_delete_followup(text) or is_write_turn("fridge_status", text)):
+        return "fridge_status"
+    if (
+        isinstance(draft, dict)
+        and draft.get("action") != "delete_fridge_item"
+        and not is_query_turn(text)
+        and intent in {"meals", "guide"}
+    ):
+        # 记餐追问克重时，模型可能漂到指南；有未完成草稿就拉回记餐
+        # 明确查询句不纠偏，用户可以在草稿未完成的间隙正常问指南或查记餐。
+        return "meals"
+    return intent
+
+
+def _live_tool(template: BaseTool) -> BaseTool:
+    """专科图里的工具是模板；真正调用时从本轮绑定的工具表里找同名同守卫版本。"""
+    # 缓存图中的模板不持有用户数据库会话，真实执行延迟到当前请求的 ContextVar 工具表。
+    guarded = bool((getattr(template, "metadata", None) or {}).get("guarded"))
+
+    async def _invoke(**kwargs: Any) -> Any:
+        for item in current_tools():
+            # 名字之外还匹配 guarded 标记，防止专科需要确认卡时意外调到同名直写工具。
+            same_guard = bool((getattr(item, "metadata", None) or {}).get("guarded")) == guarded
+            if item.name == template.name and same_guard:
+                return await item.ainvoke(kwargs)
+        # 未绑定是图配置或调用上下文错误，不能静默返回空数据让模型继续编造。
+        raise RuntimeError(f"tool not bound: {template.name}")
+
+    # 保留模板参数模式和元数据，模型看到的工具契约不变，只替换底层执行委托。
+    built = StructuredTool.from_function(
+        coroutine=_invoke,
+        name=template.name,
+        description=template.description or template.name,
+        args_schema=template.args_schema,
+    )
+    built.metadata = dict(template.metadata or {})
+    return built
 
 
 async def _route_node(state: AssistantState) -> Command[str]:
+    """父图入口：判定本轮意图，写入状态后 Command 跳到对应专科或预取节点。"""
+    # active 优先于 previous，含糊跟进句应延续最近正在执行的专科。
     previous = state.get("active_workflow") or state.get("previous_workflow") or ""
-    text = _last_user_text(state)
-    intent = resolve_intent(
+    text = last_user_text(state.get("messages") or [])
+    import asyncio
+
+    # 意图判定含同步 BERT/LLM，放到线程里避免堵住事件循环
+    intent = await asyncio.to_thread(
+        turn_intent,
         text,
         forced=state.get("forced_intent"),
         previous_workflow=str(previous) if previous else "",
+        user_id=int(state.get("user_id") or 0),
+        session_id=str(state.get("session_id") or ""),
     )
-    recent = _recent_user_text(list(state.get("messages") or [])) or text
-    user_id = int(state.get("user_id") or 0)
-    session_id = str(state.get("session_id") or "")
-    draft = last_write_draft(user_id, session_id)
-    ruled = rule_route(text, str(previous) if previous else "")
-    if draft and ruled and ruled != "meals":
-        clear_write_draft(user_id, session_id)
-        draft = None
-    if draft and not is_query_turn(text) and (intent == "meals" or ruled is None):
-        intent = "meals"
-    write = await _should_write(intent, text, recent, user_id, session_id)
+    # 在跳转前同步调用上下文，load 节点和专科工具无需等待下一个节点重新绑定即可拿到新 intent。
+    bind_call(state={**dict(state), "intent": intent, "active_workflow": intent})
+    # Command 同时提交共享状态和动态目的节点，previous 留作下一轮跟进参考。
     return Command(
         update={
             "previous_workflow": previous or "",
             "active_workflow": intent,
             "intent": intent,
         },
-        goto="write" if write else _query_goto(intent),
+        goto=_query_goto(intent),
     )
 
 
 def _refuse_node(state: AssistantState) -> dict[str, Any]:
+    """固定拒答节点：不调模型，直接返回医疗边界说明。"""
+    # 固定 AIMessage 让运行时仍走统一的结果提取与账本保存，不需要专用返回协议。
     return {
         "messages": [AIMessage(content=_REFUSE_TEXT)],
         "intent": "refuse_or_handoff",
@@ -153,6 +144,8 @@ def _refuse_node(state: AssistantState) -> dict[str, Any]:
 
 
 def _label_node(state: AssistantState) -> dict[str, Any]:
+    """固定引导节点：配料表请用户去首页拍照入口。"""
+    # 对话图没有图片输入通道，因此这里只导航，不构造虚假的视觉工具调用。
     return {
         "messages": [AIMessage(content=_LABEL_TEXT)],
         "intent": "label",
@@ -160,476 +153,51 @@ def _label_node(state: AssistantState) -> dict[str, Any]:
     }
 
 
+def _cache_key(checkpointer: Any) -> int:
+    """无 checkpointer 时用 0；有则按对象身份缓存，测试里换 saver 会重新组图。"""
+    # saver 会参与子图继承与编译，不能跨不同实例复用同一张已编译图。
+    return id(checkpointer) if checkpointer is not None else 0
+
+
 def build_assistant_graph(tools: Sequence[BaseTool] | None = None, checkpointer: Any = None):
+    """组装父图：route →（可选 load_*）→ 专科 → END。有工具列表时才写入缓存。"""
+    key = _cache_key(checkpointer)
+    # 即使命中缓存也要刷新请求绑定，否则复用图会拿到上一位用户的工具实例。
+    bind_call(tools=list(tools or []))
+    cached = _GRAPH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    # 子图是否继承 saver 在编译前确定，运行中不能只靠 config 补出确认卡恢复能力。
     inherit = checkpointer is not None
     tool_list = list(tools or [])
     graph = StateGraph(AssistantState)
+    # route 是唯一入口，具体目的节点由 Command.goto 动态给出，无需为每种意图画重复静态边。
     graph.add_node("route", _route_node)
-    graph.add_node("guide", init_guide_agent(inherit_checkpointer=inherit))
-    graph.add_node("fridge_status", init_fridge_agent(inherit_checkpointer=inherit))
-    for intent, prompt in _PROMPTS.items():
+    for spec in SPECIALISTS:
+        if spec.fixed:
+            # label / refuse 不跑模型，用固定节点
+            graph.add_node(spec.intent, _label_node if spec.intent == "label" else _refuse_node)
+            continue
         graph.add_node(
-            intent,
+            spec.intent,
+            # 每个专科只拿到目录允许的 live tool 模板，权限裁剪发生在组图时。
             init_specialist_agent(
-                f"{intent}_agent",
-                prompt,
-                [],
+                f"{spec.intent}_agent",
+                spec.prompt,
+                [_live_tool(tool) for tool in tools_for(spec.intent, tool_list)],
                 inherit_checkpointer=inherit,
             ),
         )
-    for intent in LOAD_INTENTS:
-        graph.add_node(f"load_{intent}", make_load_node(intent, tool_list))
-        graph.add_edge(f"load_{intent}", intent)
-    graph.add_node("label", _label_node)
-    graph.add_node("refuse_or_handoff", _refuse_node)
-
-    async def _write_node(state: AssistantState) -> dict[str, Any]:
-        return await run_write(state, tool_list)
-
-    graph.add_node("write", _write_node)
+        if spec.needs_load:
+            # 预取节点与专科一一对应，固定单向边保证事实先于回答进入共享 messages。
+            graph.add_node(f"load_{spec.intent}", make_load_node(spec.intent))
+            graph.add_edge(f"load_{spec.intent}", spec.intent)
     graph.add_edge(START, "route")
-    for intent in INTENTS:
-        graph.add_edge(intent, END)
-    graph.add_edge("write", END)
-    return graph.compile(checkpointer=checkpointer) if checkpointer is not None else graph.compile()
-
-
-def history_to_messages(history: list[dict[str, Any]]) -> list[BaseMessage]:
-    out: list[BaseMessage] = []
-    for item in history:
-        role = item.get("role")
-        content = str(item.get("content") or "")
-        if role == "system":
-            out.append(SystemMessage(content=content))
-        elif role == "user":
-            out.append(HumanMessage(content=content))
-        elif role == "assistant":
-            out.append(AIMessage(content=content))
-    return out
-
-
-def visible_stream_text(msg: Any) -> str:
-    """只把用户能看的回答增量拿出来，工具调用和 ToolMessage 不往前端推。"""
-    if isinstance(msg, (ToolMessage, SystemMessage)):
-        return ""
-    if getattr(msg, "tool_call_chunks", None) or getattr(msg, "tool_calls", None):
-        return ""
-    content = getattr(msg, "content", "")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = [p.get("text", "") if isinstance(p, dict) else str(p) for p in content]
-        return "".join(parts)
-    return ""
-
-
-def _last_ai_text(messages: list[Any]) -> str:
-    for msg in reversed(messages):
-        if isinstance(msg, AIMessage) and not getattr(msg, "tool_calls", None):
-            content = msg.content
-            if isinstance(content, str):
-                return content.strip()
-            if isinstance(content, list):
-                parts = [
-                    p.get("text", "") if isinstance(p, dict) else str(p) for p in content
-                ]
-                return "".join(parts).strip()
-    return ""
-
-
-def _sources_from_tools(messages: list[Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    sources: list[dict[str, Any]] = []
-    meta: dict[str, Any] = {}
-    for msg in messages:
-        if not isinstance(msg, ToolMessage):
-            continue
-        raw = msg.content if isinstance(msg.content, str) else str(msg.content)
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(data, dict):
-            continue
-        if data.get("sources"):
-            sources = list(data["sources"])
-        meta = {
-            **meta,
-            **{k: data[k] for k in ("refused", "cached", "count") if k in data},
-        }
-    return sources, meta
-
-
-def checkpoint_incomplete(snapshot: Any) -> bool:
-    nxt = getattr(snapshot, "next", None) or ()
-    return bool(nxt)
-
-
-def snapshot_interrupts(snapshot: Any) -> tuple[Any, ...]:
-    items = tuple(getattr(snapshot, "interrupts", None) or ())
-    if items:
-        return items
-    found: list[Any] = []
-    for task in getattr(snapshot, "tasks", None) or ():
-        found.extend(getattr(task, "interrupts", None) or ())
-    return tuple(found)
-
-
-def _jsonable(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, dict):
-        return {str(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    return str(value)
-
-
-def interrupt_payload(interrupts: tuple[Any, ...] | list[Any]) -> dict[str, Any]:
-    items = []
-    for item in interrupts:
-        value = getattr(item, "value", item)
-        items.append({
-            "id": str(getattr(item, "id", "") or ""),
-            "value": _jsonable(value),
-        })
-    first = items[0]["value"] if items else {}
-    requests = []
-    if isinstance(first, dict):
-        requests = list(first.get("action_requests") or [])
-        if not requests and first.get("name"):
-            requests = [first]
-    return {"interrupts": items, "action_requests": requests}
-
-
-def _unwrap_graph_result(result: Any) -> tuple[dict[str, Any], tuple[Any, ...]]:
-    interrupts = tuple(getattr(result, "interrupts", None) or ())
-    value = getattr(result, "value", result)
-    if isinstance(value, dict):
-        return value, interrupts
-    return dict(value or {}), interrupts
-
-
-def _graph_config(user_id: int, session_id: str, thread_id: str) -> dict[str, Any]:
-    config = dict(trace_config("assistant", user_id=user_id, session_id=session_id) or {})
-    config["configurable"] = {"thread_id": thread_id}
-    return config
-
-
-def _last_packed_user(packed_messages: list[dict[str, Any]]) -> str:
-    for item in reversed(packed_messages or []):
-        if item.get("role") == "user":
-            return str(item.get("content") or "")
-    return ""
-
-
-def _recent_packed_user(packed_messages: list[dict[str, Any]], limit: int = 4) -> str:
-    texts = [str(item.get("content") or "") for item in packed_messages or [] if item.get("role") == "user"]
-    return "\n".join(texts[-limit:])
-
-
-def hide_write_stream(
-    packed_messages: list[dict[str, Any]],
-    *,
-    forced_intent: str | None = None,
-    previous_workflow: str = "",
-    active_workflow: str = "",
-) -> bool:
-    text = _last_packed_user(packed_messages)
-    previous = active_workflow or previous_workflow or ""
-    intent = resolve_intent(text, forced=forced_intent, previous_workflow=previous)
-    return is_write_turn(intent, text)
-
-
-async def should_hide_write_stream(
-    packed_messages: list[dict[str, Any]],
-    *,
-    user_id: int = 0,
-    forced_intent: str | None = None,
-    previous_workflow: str = "",
-    active_workflow: str = "",
-    session_id: str = "",
-) -> bool:
-    text = _last_packed_user(packed_messages)
-    previous = active_workflow or previous_workflow or ""
-    intent = resolve_intent(text, forced=forced_intent, previous_workflow=previous)
-    recent = _recent_packed_user(packed_messages) or text
-    return await _should_write(intent, text, recent, user_id, session_id)
-
-
-def _result_payload(result: dict[str, Any], previous_workflow: str) -> dict[str, Any]:
-    messages = result.get("messages") or []
-    answer = _last_ai_text(messages) or ""
-    active = str(result.get("active_workflow") or result.get("intent") or "")
-    sources, meta = _sources_from_tools(messages)
-    return {
-        "answer": answer,
-        "intent": result.get("intent") or active or "guide",
-        "active_workflow": active,
-        "previous_workflow": previous_workflow,
-        "sources": sources,
-        "meta": meta,
-        "messages": messages,
-    }
-
-
-async def _prepare_run(
-    *,
-    user_id: int,
-    session_id: str,
-    packed_messages: list[dict[str, Any]],
-    forced_intent: str | None,
-    tools: list[Any] | None,
-    previous_workflow: str,
-    active_workflow: str,
-    checkpointer: Any,
-    thread_id: str,
-) -> tuple[Any, dict[str, Any], dict[str, Any] | None]:
-    graph = build_assistant_graph(tools, checkpointer=checkpointer)
-    config = _graph_config(user_id, session_id, thread_id or session_id)
-    if checkpointer is not None:
-        snapshot = await graph.aget_state(config)
-        if snapshot_interrupts(snapshot):
-            # HITL 未决：调用方不得用空 payload 续跑，否则会再次抛出中断
-            return graph, config, {"__hitl__": True}
-        if checkpoint_incomplete(snapshot):
-            return graph, config, None
-        # 上一轮已跑完：清掉旧图状态，改用账本窗口重新组装，避免 checkpoint 无限追加历史
-        if snapshot.values:
-            await checkpointer.adelete_thread(config["configurable"]["thread_id"])
-    payload = {
-        "messages": history_to_messages(packed_messages),
-        "user_id": user_id,
-        "session_id": session_id,
-        "forced_intent": forced_intent,
-        "active_workflow": active_workflow or "",
-        "previous_workflow": previous_workflow or "",
-    }
-    return graph, config, payload
-
-
-async def run_assistant(
-    *,
-    user_id: int,
-    session_id: str,
-    packed_messages: list[dict[str, Any]],
-    forced_intent: str | None = None,
-    tools: list[Any] | None = None,
-    previous_workflow: str = "",
-    active_workflow: str = "",
-    checkpointer: Any = None,
-    thread_id: str = "",
-) -> dict[str, Any]:
-    graph, config, payload = await _prepare_run(
-        user_id=user_id,
-        session_id=session_id,
-        packed_messages=packed_messages,
-        forced_intent=forced_intent,
-        tools=tools,
-        previous_workflow=previous_workflow,
-        active_workflow=active_workflow,
-        checkpointer=checkpointer,
-        thread_id=thread_id,
-    )
-    if isinstance(payload, dict) and payload.get("__hitl__"):
-        snapshot = await graph.aget_state(config)
-        packed = interrupt_payload(snapshot_interrupts(snapshot))
-        return {
-            "interrupted": True,
-            "interrupt": packed,
-            "answer": "",
-            "intent": (snapshot.values or {}).get("intent") or "",
-            "active_workflow": (snapshot.values or {}).get("active_workflow") or "",
-            "sources": [],
-            "meta": {},
-        }
-    if checkpointer is not None:
-        result = await graph.ainvoke(payload, config=config, version="v2")
-    else:
-        result = graph.invoke(
-            payload,
-            config=trace_config("assistant", user_id=user_id, session_id=session_id),
-        )
-    values, interrupts = _unwrap_graph_result(result)
-    if interrupts:
-        return {
-            "interrupted": True,
-            "interrupt": interrupt_payload(interrupts),
-            "answer": "",
-            "intent": values.get("intent") or "",
-            "active_workflow": values.get("active_workflow") or "",
-            "sources": [],
-            "meta": {},
-        }
-    return _result_payload(values, previous_workflow)
-
-
-async def stream_assistant(
-    *,
-    user_id: int,
-    session_id: str,
-    packed_messages: list[dict[str, Any]],
-    forced_intent: str | None = None,
-    tools: list[Any] | None = None,
-    previous_workflow: str = "",
-    active_workflow: str = "",
-    checkpointer: Any = None,
-    thread_id: str = "",
-) -> AsyncIterator[tuple[str, Any]]:
-    graph, config, payload = await _prepare_run(
-        user_id=user_id,
-        session_id=session_id,
-        packed_messages=packed_messages,
-        forced_intent=forced_intent,
-        tools=tools,
-        previous_workflow=previous_workflow,
-        active_workflow=active_workflow,
-        checkpointer=checkpointer,
-        thread_id=thread_id,
-    )
-    if isinstance(payload, dict) and payload.get("__hitl__"):
-        snapshot = await graph.aget_state(config)
-        yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
-        return
-    hide_deltas = await should_hide_write_stream(
-        packed_messages,
-        user_id=user_id,
-        forced_intent=forced_intent,
-        previous_workflow=previous_workflow,
-        active_workflow=active_workflow,
-        session_id=session_id,
-    )
-    final: dict[str, Any] = {}
-    streamed = False
-    async for part in graph.astream(
-        payload,
-        config=config,
-        stream_mode=["messages", "values"],
-        subgraphs=True,
-        version="v2",
-    ):
-        mode = part["type"]
-        data = part["data"]
-        namespace = part.get("ns") or ()
-        if mode == "values" and isinstance(data, dict) and not namespace:
-            final = data
-            continue
-        if mode != "messages" or hide_deltas:
-            continue
-        msg = data[0] if isinstance(data, tuple) else data
-        # 子图 token 是 Chunk；父图收尾会再给一整段 AIMessage，已流过就丢掉避免重复
-        if streamed and isinstance(msg, AIMessage) and not isinstance(msg, AIMessageChunk):
-            continue
-        text = visible_stream_text(msg)
-        if text:
-            streamed = True
-            yield ("delta", text)
-    snapshot = None
-    if checkpointer is not None:
-        snapshot = await graph.aget_state(config)
-        if snapshot_interrupts(snapshot):
-            yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
-            return
-        if not final:
-            final = dict(snapshot.values or {})
-    result = _result_payload(final, previous_workflow)
-    if not streamed and result["answer"]:
-        yield ("delta", result["answer"])
-    yield ("result", result)
-
-
-async def resume_assistant(
-    *,
-    user_id: int,
-    session_id: str,
-    decisions: list[dict[str, Any]],
-    tools: list[Any] | None = None,
-    previous_workflow: str = "",
-    checkpointer: Any = None,
-    thread_id: str = "",
-) -> dict[str, Any]:
-    graph = build_assistant_graph(tools, checkpointer=checkpointer)
-    config = _graph_config(user_id, session_id, thread_id or session_id)
-    result = await graph.ainvoke(
-        Command(resume={"decisions": decisions}),
-        config=config,
-        version="v2",
-    )
-    values, interrupts = _unwrap_graph_result(result)
-    if interrupts:
-        return {
-            "interrupted": True,
-            "interrupt": interrupt_payload(interrupts),
-            "answer": "",
-            "intent": values.get("intent") or "",
-            "active_workflow": values.get("active_workflow") or "",
-            "sources": [],
-            "meta": {},
-        }
-    return _result_payload(values, previous_workflow)
-
-
-async def resume_assistant_stream(
-    *,
-    user_id: int,
-    session_id: str,
-    decisions: list[dict[str, Any]],
-    tools: list[Any] | None = None,
-    previous_workflow: str = "",
-    checkpointer: Any = None,
-    thread_id: str = "",
-) -> AsyncIterator[tuple[str, Any]]:
-    graph = build_assistant_graph(tools, checkpointer=checkpointer)
-    config = _graph_config(user_id, session_id, thread_id or session_id)
-    final: dict[str, Any] = {}
-    streamed = False
-    async for part in graph.astream(
-        Command(resume={"decisions": decisions}),
-        config=config,
-        stream_mode=["messages", "values"],
-        subgraphs=True,
-        version="v2",
-    ):
-        mode = part["type"]
-        data = part["data"]
-        namespace = part.get("ns") or ()
-        if mode == "values" and isinstance(data, dict) and not namespace:
-            final = data
-            continue
-        if mode != "messages":
-            continue
-        msg = data[0] if isinstance(data, tuple) else data
-        if streamed and isinstance(msg, AIMessage) and not isinstance(msg, AIMessageChunk):
-            continue
-        text = visible_stream_text(msg)
-        if text:
-            streamed = True
-            yield ("delta", text)
-    snapshot = await graph.aget_state(config) if checkpointer is not None else None
-    if snapshot is not None and snapshot_interrupts(snapshot):
-        yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
-        return
-    if snapshot is not None and not final:
-        final = dict(snapshot.values or {})
-    result = _result_payload(final, previous_workflow)
-    if not streamed and result["answer"]:
-        yield ("delta", result["answer"])
-    yield ("result", result)
-
-
-async def pending_interrupt(
-    *,
-    user_id: int,
-    session_id: str,
-    tools: list[Any] | None = None,
-    checkpointer: Any = None,
-    thread_id: str = "",
-) -> dict[str, Any] | None:
-    if checkpointer is None:
-        return None
-    graph = build_assistant_graph(tools, checkpointer=checkpointer)
-    config = _graph_config(user_id, session_id, thread_id or session_id)
-    snapshot = await graph.aget_state(config)
-    interrupts = snapshot_interrupts(snapshot)
-    if not interrupts:
-        return None
-    return interrupt_payload(interrupts)
+    for spec in SPECIALISTS:
+        # 专科返回即结束父图；若内部触发 interrupt，会先由 saver 保留暂停点而不走到正常完成语义。
+        graph.add_edge(spec.intent, END)
+    compiled = graph.compile(checkpointer=checkpointer) if checkpointer is not None else graph.compile()
+    # 空工具图常用于直接调用或无工具测试，不缓存可避免它污染之后正常请求的同 saver 图。
+    if tool_list:
+        _GRAPH_CACHE[key] = compiled
+    return compiled

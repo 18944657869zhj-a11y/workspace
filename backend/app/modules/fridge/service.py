@@ -78,6 +78,20 @@ class FridgeService:
     def delete(self, item_id: int, user_id: int | None = None) -> bool:
         return self.repo.soft_delete(item_id, user_id=user_id) > 0
 
+    def delete_many(self, item_ids: list[int], user_id: int | None = None) -> bool:
+        ids = [int(item_id) for item_id in item_ids]
+        live = {int(row["id"]) for row in self.list_with_expiry(user_id=user_id)["items"]}
+        if not ids or any(item_id not in live for item_id in ids):
+            return False
+        deleted = self.repo.soft_delete_many(ids, user_id=user_id)
+        if deleted != len(ids):
+            self.repo.restore_many(ids, user_id=user_id)
+            return False
+        return True
+
+    def restore(self, item_id: int, user_id: int | None = None) -> bool:
+        return self.repo.restore_many([item_id], user_id=user_id) > 0
+
     def names(self, user_id: int | None = None) -> list[str]:
         """当前冰箱里的食材名，供厨房助手优先选用。"""
         return [
@@ -94,6 +108,7 @@ class FridgeService:
         soon = [i["name"] for i in items if i["state"] == "soon"]
         urgent = [f"{i['name']}（剩 {max(i['days_left'], 0)} 天）" for i in items if i["state"] == "expiring"]
         expired = [i["name"] for i in items if i["state"] == "expired"]
+        unknown = [i["name"] for i in items if i["state"] == "unknown"]
         lines = []
         if urgent:
             lines.append("临期，优先用掉：" + "、".join(urgent))
@@ -101,6 +116,8 @@ class FridgeService:
             lines.append("即将到期：" + "、".join(soon))
         if fresh:
             lines.append("常备：" + "、".join(fresh))
+        if unknown:
+            lines.append("未标注保质期：" + "、".join(unknown))
         if expired:
             lines.append("已过期，不要出现在菜里：" + "、".join(expired))
         return "\n".join(lines)

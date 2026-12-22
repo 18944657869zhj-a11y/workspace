@@ -14,7 +14,7 @@ from app.common.exceptions import AppException
 from app.domain.nutrition import GUIDE
 from app.infra.tables import MealPlan as MealPlanRow
 from app.infra.tables import MealPlanItem as MealPlanItemRow
-from app.llm.json import ainvoke_json, invoke_json
+from app.llm.json import ainvoke_structured, invoke_structured
 from app.modules.fridge.service import FridgeService
 from app.modules.meal_plan.schemas import PlanDayOut, PlanReplaceOut
 from app.modules.profile.service import ProfileService
@@ -73,27 +73,26 @@ async def _generate_single_day(
         "请确保三餐食材多样，不与常见菜重复。"
     )
     try:
-        parsed = await ainvoke_json(
-            system, user_msg, feature="meal_plan_day", schema=PlanDayOut
+        parsed = await ainvoke_structured(
+            PlanDayOut, system, user_msg, feature="meal_plan_day"
         )
-        raw_meals = parsed.get("meals") or []
         valid_meals: list[dict[str, Any]] = []
-        for m in raw_meals:
-            ings = [str(i).strip() for i in (m.get("ingredients") or []) if str(i).strip()]
-            dish = str(m.get("dish_name") or "").strip()
+        for m in parsed.meals:
+            ings = [str(i).strip() for i in (m.ingredients or []) if str(i).strip()]
+            dish = str(m.dish_name or "").strip()
             # 硬约束二次校验：若模型仍误入禁忌食材，丢弃并走兜底
             if any(av in dish or any(av in ing for ing in ings) for av in avoid_set):
                 return _fallback_day(day_index, target, avoid_set)
             valid_meals.append({
                 "day_index": day_index,
-                "meal_type": str(m.get("meal_type") or "lunch"),
+                "meal_type": str(m.meal_type or "lunch"),
                 "dish_name": dish or "均衡家常套餐",
                 "ingredients": ings,
-                "calories": float(m.get("calories") or round(target["calories"] * 0.33)),
-                "protein_g": float(m.get("protein_g") or 20),
-                "fat_g": float(m.get("fat_g") or 15),
-                "carbs_g": float(m.get("carbs_g") or 50),
-                "tip": str(m.get("tip") or ""),
+                "calories": float(m.calories or round(target["calories"] * 0.33)),
+                "protein_g": float(m.protein_g or 20),
+                "fat_g": float(m.fat_g or 15),
+                "carbs_g": float(m.carbs_g or 50),
+                "tip": str(m.tip or ""),
             })
         return valid_meals if len(valid_meals) >= 3 else _fallback_day(day_index, target, avoid_set)
     except Exception:  # noqa: BLE001
@@ -285,21 +284,21 @@ class MealPlanService:
             "tip": item.tip,
         }
         try:
-            rep = invoke_json(
+            rep = invoke_structured(
+                PlanReplaceOut,
                 "你是营养师，按热量预算和忌口替换一道新菜。",
                 f"原菜品：{item.dish_name}（{item.meal_type}，目标热量约 {item.calories:.0f} kcal）。"
                 f"替换原因：{reason}。严禁包含：{hard_constraints or '无'}。",
                 feature="meal_plan_replace",
-                schema=PlanReplaceOut,
             )
             draft.update({
-                "dish_name": str(rep.get("dish_name") or f"轻食替代餐（{item.meal_type}）"),
-                "ingredients": list(rep.get("ingredients") or ["时令蔬菜", "优质蛋白"]),
-                "calories": float(rep.get("calories") or item.calories),
-                "protein_g": float(rep.get("protein_g") or item.protein_g),
-                "fat_g": float(rep.get("fat_g") or item.fat_g),
-                "carbs_g": float(rep.get("carbs_g") or item.carbs_g),
-                "tip": str(rep.get("tip") or "已按同热量预算替换"),
+                "dish_name": str(rep.dish_name or f"轻食替代餐（{item.meal_type}）"),
+                "ingredients": list(rep.ingredients or ["时令蔬菜", "优质蛋白"]),
+                "calories": float(rep.calories or item.calories),
+                "protein_g": float(rep.protein_g or item.protein_g),
+                "fat_g": float(rep.fat_g or item.fat_g),
+                "carbs_g": float(rep.carbs_g or item.carbs_g),
+                "tip": str(rep.tip or "已按同热量预算替换"),
             })
         except Exception:  # noqa: BLE001
             draft.update({

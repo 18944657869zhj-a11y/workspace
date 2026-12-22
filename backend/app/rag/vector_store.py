@@ -11,11 +11,13 @@ Ollama 嵌入模型产出 dense 向量，Milvus 内置 BM25（中文分词）产
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 from langchain_milvus import BM25BuiltInFunction, Milvus
 from langchain_ollama import OllamaEmbeddings
 
 from app.core.config import get_settings
+from app.llm.trace import observe_span, set_span_output
 
 _lock = threading.Lock()
 
@@ -41,20 +43,70 @@ def _patch_as_list() -> None:
 
 
 _patch_as_list()
-_embeddings: OllamaEmbeddings | None = None
+_embeddings: Any | None = None
 _store: Milvus | None = None
 _collection_name: str = ""
 
 
-def get_embeddings() -> OllamaEmbeddings:
+class _TracedEmbeddings:
+    """给 Ollama 向量化套一层 Langfuse embedding span，不改向量结果。"""
+
+    def __init__(self, inner: OllamaEmbeddings) -> None:
+        self._inner = inner
+
+    def embed_query(self, text: str) -> list[float]:
+        settings = get_settings()
+        with observe_span(
+            "embed_query",
+            as_type="embedding",
+            input=text,
+            metadata={"model": settings.embedding_model},
+            model=settings.embedding_model,
+        ) as span:
+            vector = self._inner.embed_query(text)
+            set_span_output(span, {"dim": len(vector)})
+            return vector
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        settings = get_settings()
+        with observe_span(
+            "embed_documents",
+            as_type="embedding",
+            input={"count": len(texts)},
+            metadata={"model": settings.embedding_model},
+            model=settings.embedding_model,
+        ) as span:
+            vectors = self._inner.embed_documents(texts)
+            set_span_output(span, {"count": len(vectors), "dim": len(vectors[0]) if vectors else 0})
+            return vectors
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def warmup_embeddings() -> bool:
+    """启动时加载嵌入模型，避免首轮检索再冷启动。"""
+    try:
+        get_embeddings().embed_query("热启动")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        from app.core.logging import get_logger
+
+        get_logger("rag").warning("嵌入模型预热失败：%s", exc)
+        return False
+
+
+def get_embeddings() -> Any:
     """嵌入模型单例（Ollama 本地服务）。"""
     global _embeddings
     if _embeddings is None:
         settings = get_settings()
-        _embeddings = OllamaEmbeddings(
-            model=settings.embedding_model,
-            dimensions=settings.embedding_dim,
-            base_url=settings.ollama_base_url,
+        _embeddings = _TracedEmbeddings(
+            OllamaEmbeddings(
+                model=settings.embedding_model,
+                dimensions=settings.embedding_dim,
+                base_url=settings.ollama_base_url,
+            )
         )
     return _embeddings
 

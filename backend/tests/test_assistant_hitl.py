@@ -10,11 +10,12 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.agents.orchestrator import interrupt_payload, snapshot_interrupts
+from app.agents.runtime import interrupt_payload, snapshot_interrupts
 from app.common.exceptions import AppException
 from app.infra.db import Base
 from app.infra import tables  # noqa: F401
 from app.infra.tables import FridgeItem, Meal, MealItem, MealPlan, MealPlanItem, User, UserMemory
+from app.modules.assistant.hitl import enrich_interrupt
 from app.modules.assistant.service import AssistantService
 from app.modules.meal_plan.service import MealPlanService
 from app.modules.profile.service import ProfileService
@@ -174,7 +175,12 @@ def test_finish_turn_discards_conflict_memory(db, monkeypatch) -> None:
     )
     monkeypatch.setattr("app.modules.assistant.service.save_session", lambda *a, **k: None)
     monkeypatch.setattr("app.modules.assistant.service.reflect_memories", lambda **k: [])
+    monkeypatch.setattr("app.modules.assistant.service.AssistantService._schedule_after_turn", lambda *a, **k: None)
     asyncio.run(svc.chat(user.id, "我对花生过敏", session_id=sid))
+    svc._discard_conflict_memories(
+        user.id,
+        {"allergens": ["花生"], "avoid_foods": [], "preferences": [], "goal": "balanced"},
+    )
     left = db.scalars(select(UserMemory).where(UserMemory.user_id == user.id, UserMemory.is_deleted.is_(False))).all()
     assert left == []
 
@@ -218,7 +224,8 @@ def test_enrich_marks_missing_targets(db) -> None:
     db.flush()
     svc = AssistantService(db)
 
-    found = svc._enrich_interrupt(
+    found = enrich_interrupt(
+        db,
         user.id,
         {"action_requests": [{"name": "delete_fridge_item", "args": {"item_id": fridge.id}}]},
     )
@@ -226,10 +233,11 @@ def test_enrich_marks_missing_targets(db) -> None:
     assert not found["action_requests"][0].get("missing_target")
 
     from app.infra.cache import cache_delete
-    from app.modules.assistant.tools import plan_draft_key
+    from app.tools.draft import plan_draft_key
 
     cache_delete(plan_draft_key(user.id))
-    missing = svc._enrich_interrupt(
+    missing = enrich_interrupt(
+        db,
         user.id,
         {"action_requests": [
             {"name": "delete_fridge_item", "args": {"item_id": 5}},
@@ -250,13 +258,14 @@ def test_enrich_marks_missing_targets(db) -> None:
     assert missing["action_requests"][5]["missing_target"] is True
     assert missing["action_requests"][6]["missing_target"] is True
 
-    from app.modules.assistant.tools import remember_plan_draft
+    from app.tools.draft import remember_plan_draft
 
     remember_plan_draft(
         user.id,
         {"plan_type": "day", "days": [{"day_index": 1, "meals": [{"meal_type": "lunch", "dish_name": "清炒时蔬"}]}]},
     )
-    recovered = svc._enrich_interrupt(
+    recovered = enrich_interrupt(
+        db,
         user.id,
         {"action_requests": [{"name": "save_meal_plan", "args": {"draft": {"meals": []}}}]},
     )

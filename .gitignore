@@ -26,6 +26,16 @@ apk/wxapkg/
 backend/data/raw/pdf/
 # MinerU 解析出的 Markdown 是入库中间产物，重建一次就有，不必进库
 backend/data/processed/kb/
+backend/training/intent/saved_model/
+backend/training/intent/pretrained_models/
+backend/training/intent/data/raw_seed.jsonl
+backend/training/intent/data/augmented.jsonl
+backend/training/intent/data/train.jsonl
+backend/training/intent/data/val.jsonl
+backend/training/intent/data/test.jsonl
+backend/training/intent/data/label_mapping.json
+backend/training/intent/data/test_misses.jsonl
+
 
 # 项目表述 / 计划文档（本地保留，不入库）
 翟浩君-膳识家-项目表述.html

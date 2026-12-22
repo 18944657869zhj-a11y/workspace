@@ -75,6 +75,13 @@ class FridgeRepository:
         result = self.session.execute(stmt.values(is_deleted=True, deleted_at=func.now()))
         return result.rowcount
 
+    def restore_many(self, item_ids: list[int], user_id: int | None = None) -> int:
+        stmt = update(FridgeRow).where(FridgeRow.id.in_(item_ids), FridgeRow.is_deleted.is_(True))
+        if user_id is not None:
+            stmt = stmt.where(FridgeRow.user_id == user_id)
+        result = self.session.execute(stmt.values(is_deleted=False, deleted_at=None))
+        return result.rowcount
+
 
 def to_dict(row: FridgeRow) -> dict[str, Any]:
     """ORM → 普通 dict（时间统一转 ISO 字符串）。"""

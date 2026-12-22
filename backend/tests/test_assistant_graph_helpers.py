@@ -6,7 +6,9 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from langchain_core.messages import AIMessageChunk
 
-from app.agents.orchestrator import _last_ai_text, _sources_from_tools, visible_stream_text
+from app.agents.runtime import last_ai_text as _last_ai_text
+from app.agents.runtime import sources_from_tools as _sources_from_tools
+from app.agents.runtime import visible_stream_text
 
 
 def test_last_ai_text_skips_tool_call_message() -> None:
@@ -37,9 +39,12 @@ def test_build_graph_adds_create_agent_as_nodes() -> None:
     from unittest.mock import Mock
 
     from app.agents.orchestrator import build_assistant_graph
-    from app.modules.assistant.tools import build_assistant_tools
+    from app.tools.assistant import build_assistant_tools
 
-    g = build_assistant_graph(build_assistant_tools(Mock(), user_id=1))
+    tools = build_assistant_tools(Mock(), user_id=1)
+    g = build_assistant_graph(tools)
+    again = build_assistant_graph(build_assistant_tools(Mock(), user_id=2))
+    assert again is g
     nodes = set(g.get_graph().nodes)
     for name in (
         "route",
@@ -54,7 +59,6 @@ def test_build_graph_adds_create_agent_as_nodes() -> None:
         "label",
         "chitchat",
         "refuse_or_handoff",
-        "write",
         "load_fridge_status",
         "load_nutrition",
         "load_guide",

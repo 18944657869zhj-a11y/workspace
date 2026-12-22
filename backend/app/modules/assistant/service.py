@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -20,7 +21,7 @@ from app.agents.memory import (
     save_session,
     window_messages,
 )
-from app.agents.orchestrator import (
+from app.agents.runtime import (
     pending_interrupt,
     resume_assistant,
     resume_assistant_stream,
@@ -28,14 +29,15 @@ from app.agents.orchestrator import (
     stream_assistant,
 )
 from app.agents.recall import reflect_memories, summarize_session
+from app.agents.rewrite import rewrite_packed_user
 from app.common.exceptions import AppException
 from app.common.sse import delta_event, done_event, interrupt_event, result_event
+from app.infra.db import session_scope
 from app.infra.tables import AssistantMessage, AssistantSession
+from app.modules.assistant.hitl import enrich_interrupt, plan_draft
 from app.modules.assistant.repository import AssistantRepository
-from app.modules.assistant.tools import build_assistant_tools, last_plan_draft, preview_log_meal
-from app.modules.fridge.service import FridgeService
-from app.modules.meal_plan.service import MealPlanService
-from app.modules.meals.service import MealService
+from app.tools.assistant import build_assistant_tools
+from app.tools.draft import last_plan_draft
 from app.modules.profile.service import ProfileService
 
 
@@ -93,7 +95,7 @@ class AssistantService:
             checkpointer=self.checkpointer,
             thread_id=checkpoint_thread_id(user_id, row.id),
         )
-        return self._enrich_interrupt(user_id, pending)
+        return enrich_interrupt(self.session, user_id, pending)
 
     async def _ensure_no_pending(self, user_id: int, session_id: str) -> None:
         pending = await self.get_pending(user_id, session_id)
@@ -144,6 +146,13 @@ class AssistantService:
             if need_pref
             else "",
         )
+        packed = rewrite_packed_user(packed, window)
+
+        from app.agents.guard import blocked_user_text
+
+        blocked = blocked_user_text(message)
+        if blocked:
+            raise AppException(blocked, code=40000, status_code=400)
 
         last = history[-1] if history else None
         already_asked = bool(last and last["role"] == "user" and last["content"] == message)
@@ -211,10 +220,6 @@ class AssistantService:
             active_workflow=active,
             previous_workflow=previous,
         )
-        self._maybe_summarize(row, all_msgs)
-        latest_profile = ProfileService(self.session).get_profile(user_id)
-        self._discard_conflict_memories(user_id, latest_profile)
-        self._maybe_remember(user_id, row.id, message, answer, latest_profile)
 
         return {
             "answer": answer,
@@ -251,11 +256,13 @@ class AssistantService:
         if result.get("interrupted"):
             return {
                 "interrupted": True,
-                "interrupt": self._enrich_interrupt(user_id, result.get("interrupt") or {}),
+                "interrupt": enrich_interrupt(self.session, user_id, result.get("interrupt") or {}),
                 "session_id": row.id,
                 "answer": "",
             }
-        return self._finish_turn(user_id=user_id, message=message, ctx=ctx, result=result)
+        payload = self._finish_turn(user_id=user_id, message=message, ctx=ctx, result=result)
+        self._schedule_after_turn(user_id, row.id, message, str(payload.get("answer") or ""))
+        return payload
 
     async def chat_stream(
         self,
@@ -286,7 +293,7 @@ class AssistantService:
                 yield delta_event(str(data))
             elif kind == "interrupt":
                 interrupted = True
-                yield interrupt_event({**(self._enrich_interrupt(user_id, data or {})), "session_id": row.id})
+                yield interrupt_event({**(enrich_interrupt(self.session, user_id, data or {})), "session_id": row.id})
             elif kind == "result":
                 result = data
         if interrupted:
@@ -295,6 +302,7 @@ class AssistantService:
         payload = self._finish_turn(user_id=user_id, message=message, ctx=ctx, result=result)
         yield result_event(payload)
         yield done_event()
+        self._schedule_after_turn(user_id, row.id, message, str(payload.get("answer") or ""))
 
     def _last_user_text(self, user_id: int, session_id: str) -> str:
         rows = self.repo.list_messages(user_id, session_id)
@@ -327,7 +335,7 @@ class AssistantService:
         if result.get("interrupted"):
             return {
                 "interrupted": True,
-                "interrupt": self._enrich_interrupt(user_id, result.get("interrupt") or {}),
+                "interrupt": enrich_interrupt(self.session, user_id, result.get("interrupt") or {}),
                 "session_id": row.id,
                 "answer": "",
             }
@@ -335,12 +343,19 @@ class AssistantService:
             "row": row,
             "profile": ProfileService(self.session).get_profile(user_id),
         }
-        return self._finish_turn(
+        payload = self._finish_turn(
             user_id=user_id,
             message=self._last_user_text(user_id, row.id),
             ctx=ctx,
             result=result,
         )
+        self._schedule_after_turn(
+            user_id,
+            row.id,
+            self._last_user_text(user_id, row.id),
+            str(payload.get("answer") or ""),
+        )
+        return payload
 
     async def resume_stream(
         self,
@@ -369,7 +384,7 @@ class AssistantService:
                 yield delta_event(str(data))
             elif kind == "interrupt":
                 interrupted = True
-                yield interrupt_event({**(self._enrich_interrupt(user_id, data or {})), "session_id": row.id})
+                yield interrupt_event({**(enrich_interrupt(self.session, user_id, data or {})), "session_id": row.id})
             elif kind == "result":
                 result = data
         if interrupted:
@@ -387,15 +402,12 @@ class AssistantService:
         )
         yield result_event(payload)
         yield done_event()
-
-    def _plan_draft(self, raw: Any) -> dict[str, Any]:
-        draft = raw
-        if isinstance(draft, str):
-            try:
-                draft = json.loads(draft)
-            except json.JSONDecodeError:
-                draft = {}
-        return draft if isinstance(draft, dict) else {}
+        self._schedule_after_turn(
+            user_id,
+            row.id,
+            self._last_user_text(user_id, row.id),
+            str(payload.get("answer") or ""),
+        )
 
     def _normalize_decisions(
         self, user_id: int, decisions: list[dict[str, Any]], pending: dict[str, Any]
@@ -422,7 +434,7 @@ class AssistantService:
                 row["edited_action"] = {"name": name, "args": args}
             if str(req.get("name") or "") == "save_meal_plan" and kind in {"approve", "edit"}:
                 args = (row.get("edited_action") or {}).get("args") or dict(req.get("args") or {})
-                draft = self._plan_draft(args.get("draft"))
+                draft = plan_draft(args.get("draft"))
                 if not draft.get("days"):
                     draft = last_plan_draft(user_id) or draft
                 if draft.get("days"):
@@ -433,109 +445,6 @@ class AssistantService:
                     }
             out.append(row)
         return out
-
-    def _enrich_interrupt(self, user_id: int, payload: dict[str, Any] | None) -> dict[str, Any] | None:
-        if not payload:
-            return payload
-        requests = []
-        for req in payload.get("action_requests") or []:
-            item = dict(req)
-            args = item.get("args") or {}
-            if item.get("name") == "add_fridge_item":
-                if not str(args.get("name") or "").strip():
-                    item["missing_target"] = True
-            if item.get("name") == "patch_profile":
-                if not any(value is not None for value in args.values()):
-                    item["missing_target"] = True
-            if item.get("name") == "log_meal":
-                foods = args.get("foods") or []
-                if isinstance(foods, str):
-                    try:
-                        foods = json.loads(foods)
-                    except json.JSONDecodeError:
-                        foods = []
-                if not foods:
-                    item["missing_target"] = True
-                else:
-                    try:
-                        item["nutrition_preview"] = preview_log_meal(
-                            self.session,
-                            user_id,
-                            foods,
-                            str(args.get("meal_type") or "lunch"),
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-            if item.get("name") in {"update_fridge_item", "delete_fridge_item"}:
-                item_id = args.get("item_id")
-                current = None
-                if item_id is not None:
-                    try:
-                        current = next(
-                            (
-                                row
-                                for row in FridgeService(self.session).list_with_expiry(user_id=user_id)["items"]
-                                if int(row["id"]) == int(item_id)
-                            ),
-                            None,
-                        )
-                    except (TypeError, ValueError):
-                        current = None
-                if current:
-                    item["current"] = current
-                else:
-                    item["missing_target"] = True
-            if item.get("name") in {"clone_meal", "delete_meal"}:
-                meal_id = args.get("meal_id")
-                row = None
-                if meal_id is not None:
-                    try:
-                        row = MealService(self.session).repo.get_by_id(int(meal_id), user_id=user_id)
-                    except (TypeError, ValueError):
-                        row = None
-                if row is not None:
-                    item["current"] = {
-                        "meal_id": row.id,
-                        "meal_type": row.meal_type,
-                        "items": [{"name": it.name} for it in row.items if not it.is_deleted],
-                    }
-                else:
-                    item["missing_target"] = True
-            if item.get("name") == "save_meal_plan":
-                draft = self._plan_draft(args.get("draft"))
-                if not draft.get("days"):
-                    recovered = last_plan_draft(user_id)
-                    if recovered:
-                        draft = recovered
-                        item["args"] = {**args, "draft": recovered}
-                if not draft.get("days"):
-                    item["missing_target"] = True
-            if item.get("name") == "apply_replace_plan_item":
-                plan_id = args.get("item_id")
-                draft = args.get("draft")
-                if isinstance(draft, str):
-                    try:
-                        draft = json.loads(draft)
-                    except json.JSONDecodeError:
-                        draft = {}
-                current = None
-                if plan_id is not None:
-                    try:
-                        plan_item, _plan = MealPlanService(self.session)._owned_item(user_id, int(plan_id))
-                        current = {
-                            "item_id": plan_item.id,
-                            "day_index": plan_item.day_index,
-                            "meal_type": plan_item.meal_type,
-                            "dish_name": plan_item.dish_name,
-                        }
-                    except Exception:  # noqa: BLE001
-                        current = None
-                if current and isinstance(draft, dict) and draft.get("dish_name"):
-                    item["current"] = current
-                else:
-                    item["missing_target"] = True
-            requests.append(item)
-        return {**payload, "action_requests": requests}
 
     def _discard_conflict_memories(self, user_id: int, profile: dict[str, Any]) -> None:
         for row in self.repo.list_memories(user_id, limit=50):
@@ -553,6 +462,12 @@ class AssistantService:
         if row is None:
             raise _not_found()
         return row
+
+    def _schedule_after_turn(self, user_id: int, session_id: str, message: str, answer: str) -> None:
+        self.session.commit()
+        asyncio.create_task(
+            asyncio.to_thread(run_after_turn, user_id, session_id, message, answer)
+        )
 
     def _maybe_summarize(self, row: AssistantSession, messages: list[dict[str, Any]]) -> None:
         if not needs_summary(len(messages)):
@@ -589,3 +504,25 @@ class AssistantService:
             "title": row.title,
             "updated_at": row.updated_at.isoformat() if row.updated_at else "",
         }
+
+
+def run_after_turn(user_id: int, session_id: str, message: str, answer: str) -> None:
+    """回答已经发给用户后，再做摘要和长期记忆。失败只影响记忆，不回滚本轮回答。"""
+    try:
+        with session_scope() as session:
+            svc = AssistantService(session)
+            row = svc.repo.get_owned(user_id, session_id)
+            if row is None:
+                return
+            messages = [
+                {"id": m.id, "role": m.role, "content": m.content}
+                for m in svc.repo.list_messages(user_id, session_id)
+            ]
+            svc._maybe_summarize(row, messages)
+            profile = ProfileService(session).get_profile(user_id)
+            svc._discard_conflict_memories(user_id, profile)
+            svc._maybe_remember(user_id, session_id, message, answer, profile)
+    except Exception:
+        from app.core.logging import get_logger
+
+        get_logger("assistant").exception("回合后记忆处理失败")

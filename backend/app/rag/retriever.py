@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.llm.trace import observe_span, set_span_output
 from app.rag.parent_store import get_parents
 from app.rag.vector_store import get_vector_store
 
@@ -59,6 +60,17 @@ class Hit:
     effective_at: str = ""
 
 
+def _hit_brief(hit: Hit) -> dict[str, Any]:
+    """Langfuse 里只留检索摘要，避免把整章父块正文打进 trace。"""
+    return {
+        "source": hit.source,
+        "section": hit.section,
+        "score": hit.score,
+        "parent_id": hit.parent_id,
+        "snippet": (hit.snippet or hit.text)[:180],
+    }
+
+
 def search(
     question: str,
     top_k: int | None = None,
@@ -71,45 +83,62 @@ def search(
     use_rerank = settings.rerank_enabled if use_rerank is None else use_rerank
     recall = max(k * 5, _MIN_FETCH)
 
-    rows = get_vector_store(collection_name)._collection_hybrid_search(
-        question,
-        k=recall,
-        fetch_k=recall,
-        ranker_type="weighted",
-        ranker_params={"weights": [_DENSE_WEIGHT, _SPARSE_WEIGHT]},
-    )
-    if not rows or not rows[0]:
-        return []
+    with observe_span(
+        "rag_search",
+        as_type="retriever",
+        input={"question": question, "top_k": k, "recall": recall, "rerank": bool(use_rerank)},
+    ) as search_span:
+        with observe_span(
+            "milvus_hybrid_search",
+            as_type="retriever",
+            input={"question": question, "recall": recall},
+        ) as milvus_span:
+            rows = get_vector_store(collection_name)._collection_hybrid_search(
+                question,
+                k=recall,
+                fetch_k=recall,
+                ranker_type="weighted",
+                ranker_params={"weights": [_DENSE_WEIGHT, _SPARSE_WEIGHT]},
+            )
+            set_span_output(
+                milvus_span,
+                {"hits": 0 if not rows or not rows[0] else len(rows[0])},
+            )
+        if not rows or not rows[0]:
+            set_span_output(search_span, [])
+            return []
 
-    hits = [
-        Hit(
-            text=row["entity"]["text"],
-            section=row["entity"].get("section", ""),
-            source=row["entity"].get("source", ""),
-            score=round(float(row["distance"]), 4),
-            snippet=row["entity"]["text"],
-            parent_id=row["entity"].get("parent_id", ""),
-            source_url=row["entity"].get("source_url", ""),
-            document_status=row["entity"].get("document_status", ""),
-            published_at=row["entity"].get("published_at", ""),
-            effective_at=row["entity"].get("effective_at", ""),
-        )
-        for row in rows[0]
-    ]
-    filtered = [h for h in hits if h.score >= settings.rag_min_score]
+        hits = [
+            Hit(
+                text=row["entity"]["text"],
+                section=row["entity"].get("section", ""),
+                source=row["entity"].get("source", ""),
+                score=round(float(row["distance"]), 4),
+                snippet=row["entity"]["text"],
+                parent_id=row["entity"].get("parent_id", ""),
+                source_url=row["entity"].get("source_url", ""),
+                document_status=row["entity"].get("document_status", ""),
+                published_at=row["entity"].get("published_at", ""),
+                effective_at=row["entity"].get("effective_at", ""),
+            )
+            for row in rows[0]
+        ]
+        filtered = [h for h in hits if h.score >= settings.rag_min_score]
 
-    # 同一章多个子块命中时只留最高分那条，避免回溯后占满 top_k
-    unique: list[Hit] = []
-    seen: set[str] = set()
-    for hit in filtered:
-        if hit.parent_id and hit.parent_id in seen:
-            continue
-        if hit.parent_id:
-            seen.add(hit.parent_id)
-        unique.append(hit)
+        # 同一章多个子块命中时只留最高分那条，避免回溯后占满 top_k
+        unique: list[Hit] = []
+        seen: set[str] = set()
+        for hit in filtered:
+            if hit.parent_id and hit.parent_id in seen:
+                continue
+            if hit.parent_id:
+                seen.add(hit.parent_id)
+            unique.append(hit)
 
-    ranked = (rerank(question, unique) if use_rerank else unique)[:k]
-    return _with_parent_context(ranked)
+        ranked = (rerank(question, unique) if use_rerank else unique)[:k]
+        resolved = _with_parent_context(ranked)
+        set_span_output(search_span, [_hit_brief(hit) for hit in resolved])
+        return resolved
 
 
 def _excerpt(content: str, snippet: str, limit: int) -> str:
@@ -127,8 +156,11 @@ def _with_parent_context(hits: list[Hit]) -> list[Hit]:
     """子块命中后换成父块正文；查不到或失败则保留子块。"""
     if not hits:
         return hits
+    parent_ids = [hit.parent_id for hit in hits if hit.parent_id]
     try:
-        parents = get_parents([hit.parent_id for hit in hits if hit.parent_id])
+        with observe_span("parent_fetch", input={"parent_ids": parent_ids}) as span:
+            parents = get_parents(parent_ids)
+            set_span_output(span, {"found": len(parents)})
     except Exception as exc:  # noqa: BLE001
         logger.warning("父块回查失败，改用子块正文：%s", exc)
         return hits
@@ -179,15 +211,22 @@ def rerank(question: str, hits: list[Hit]) -> list[Hit]:
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            results = json.load(response)["output"]["results"]
-        return [
-            replace(
-                hits[item["index"]],
-                score=round(float(item["relevance_score"]), 4),
-            )
-            for item in sorted(results, key=lambda item: item["relevance_score"], reverse=True)
-        ]
+        with observe_span(
+            "rerank",
+            input={"question": question, "count": len(hits)},
+            metadata={"model": settings.rerank_model},
+        ) as span:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                results = json.load(response)["output"]["results"]
+            ranked = [
+                replace(
+                    hits[item["index"]],
+                    score=round(float(item["relevance_score"]), 4),
+                )
+                for item in sorted(results, key=lambda item: item["relevance_score"], reverse=True)
+            ]
+            set_span_output(span, [_hit_brief(hit) for hit in ranked])
+            return ranked
     except Exception as exc:  # noqa: BLE001
         logger.warning("重排不可用，沿用混合检索排序：%s", exc)
         return hits

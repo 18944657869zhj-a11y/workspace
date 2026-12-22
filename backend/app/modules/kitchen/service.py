@@ -17,7 +17,7 @@ from app.common.exceptions import AppException
 from app.common.sse import delta_event, result_event, stage_event
 from app.domain.nutrition import GUIDE
 from app.infra.db import session_scope
-from app.llm.json import invoke_json, invoke_vision_json, parse_json, stream_text
+from app.llm.json import invoke_structured, invoke_vision_json, parse_json, stream_text
 from app.modules.additive import get_default_repo
 from app.modules.fridge.service import FridgeService
 from app.modules.kitchen.label_flow import run_label_check
@@ -161,9 +161,9 @@ class KitchenService:
             f"已有菜品（不要重复）：{'、'.join(avoid or []) or '无'}\n"
             f"换菜要求：{reason or '换个口味'}"
         )
-        return invoke_json(
-            _REPLACE_RULES, user, feature="kitchen_replace", schema=DishReplaceOut
-        )
+        return invoke_structured(
+            DishReplaceOut, _REPLACE_RULES, user, feature="kitchen_replace"
+        ).model_dump()
 
     def stream_cooking_steps(
         self, dish_name: str, ingredients: str, user_id: int
@@ -219,12 +219,12 @@ class KitchenService:
     def cooking_steps(self, dish_name: str, ingredients: str) -> dict[str, Any]:
         """分步烹饪流程。"""
         try:
-            return invoke_json(
+            return invoke_structured(
+                CookingStepsOut,
                 _COOKING_RULES,
                 f"教我做「{dish_name}」。现有食材：{ingredients or '不限'}。",
                 feature="kitchen_cook",
-                schema=CookingStepsOut,
-            )
+            ).model_dump()
         except Exception as exc:  # noqa: BLE001
             raise AppException(f"烹饪流程生成失败：{exc}", code=50000, status_code=500) from exc
 

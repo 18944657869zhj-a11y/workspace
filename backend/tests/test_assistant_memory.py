@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.agents import memory as mem
-from app.agents.orchestrator import checkpoint_incomplete
+from app.agents.runtime import checkpoint_incomplete
 
 
 def test_session_key_includes_user_and_session() -> None:
@@ -128,7 +128,7 @@ def test_run_assistant_resumes_incomplete_checkpoint(monkeypatch) -> None:
 
     from langchain_core.messages import AIMessage
 
-    from app.agents.orchestrator import run_assistant
+    from app.agents.runtime import run_assistant
 
     calls: dict = {}
 
@@ -163,7 +163,7 @@ def test_run_assistant_clears_finished_checkpoint(monkeypatch) -> None:
 
     from langchain_core.messages import AIMessage
 
-    from app.agents.orchestrator import run_assistant
+    from app.agents.runtime import run_assistant
 
     calls: dict = {}
 
@@ -277,11 +277,19 @@ def test_chat_backfill_reflect_and_skip_duplicate_user(db, monkeypatch) -> None:
         "app.modules.assistant.service.reflect_memories",
         lambda **k: [{"kind": "taste", "content": "喜欢豆浆"}],
     )
+    monkeypatch.setattr("app.modules.assistant.service.AssistantService._schedule_after_turn", lambda *a, **k: None)
 
     asyncio.run(svc.chat(user.id, "我喝豆浆", session_id=sid))
     hist = svc.get_history(user.id, sid)
     assert [m["content"] for m in hist["messages"]] == ["我喝豆浆", "记下了"]
     assert "花生" in seen["packed"][0]["content"]
+    svc._maybe_remember(
+        user.id,
+        sid,
+        "我喝豆浆",
+        "记下了",
+        {"allergens": ["花生"], "avoid_foods": ["香菜"], "preferences": [], "goal": "balanced"},
+    )
     assert svc.repo.list_memories(user.id)[0].content == "喜欢豆浆"
 
     asyncio.run(svc.chat(user.id, "豆浆配什么", session_id=sid))
