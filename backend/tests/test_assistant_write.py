@@ -796,7 +796,12 @@ def test_delete_followup_reopens_expired_card(monkeypatch) -> None:
         engine.dispose()
 
 
-def test_fridge_delete_ask_does_not_become_meal_draft() -> None:
+def test_fridge_delete_ask_does_not_become_meal_draft(monkeypatch) -> None:
+    # 本用例验证追问形状与草稿类型，不依赖线上/本地抽取模型输出
+    async def _no_llm_extract(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr("app.agents.write_flow.llm_extract", _no_llm_extract)
     engine, db = _db()
     try:
         user = User(username="expired_draft", password_hash="x")

@@ -130,7 +130,8 @@ def resolve_turn(
     degraded = False
     degraded_detail: list[str] = []
 
-    # 3) 本地 BERT 先验：达到阈值即用；模型包缺失属于可选通道降级，不阻断主链。
+    # 3) 本地 BERT 先验：只作候选证据，不单独覆盖语义分类；与 qwen 一致才直接采信。
+    bert_pred: tuple[str, float] | None = None
     if _bundle() is None:
         degraded = True
         degraded_detail.append("bert_unavailable")
@@ -141,17 +142,10 @@ def resolve_turn(
             and pred.get("intent") in INTENTS
             and float(pred.get("confidence") or 0) >= MIN_CONFIDENCE
         ):
-            intent = _resolve_from_previous(str(pred["intent"]), previous_workflow, text)
-            return IntentDecision(
-                intent=intent,
-                source="bert",
-                confidence=float(pred.get("confidence") or 0),
-                reason="bert_high_confidence",
-                degraded=degraded,
-                degraded_detail=";".join(degraded_detail),
-            )
+            bert_pred = (str(pred["intent"]), float(pred.get("confidence") or 0))
 
-    # 4) qwen1.5b 结构化分类（feature=assistant → get_fast_chat_model）；失败回落主模型。
+    # 4) qwen1.5b 结构化分类（feature=assistant → get_fast_chat_model）；失败先看 BERT 先验，再回落主模型。
+    confidence: float | None = None
     try:
         result = classifier.classify(
             text, previous_workflow=previous_workflow, draft_action=draft_action, fast=True
@@ -160,20 +154,24 @@ def resolve_turn(
     except Exception:  # noqa: BLE001
         degraded = True
         degraded_detail.append("qwen_failed")
-        try:
-            result = classifier.classify(
-                text, previous_workflow=previous_workflow, draft_action=draft_action, fast=False
-            )
-            intent, source, reason = str(result.intent), "llm", str(result.reason or "")
-        except Exception:  # noqa: BLE001
-            degraded_detail.append("llm_failed")
-            return IntentDecision(
-                intent="chitchat",
-                source="fallback",
-                reason="model_unavailable_fallback_chitchat",
-                degraded=True,
-                degraded_detail=";".join(degraded_detail),
-            )
+        if bert_pred is not None:
+            intent, source, reason = bert_pred[0], "bert", "bert_prior_qwen_failed"
+            confidence = bert_pred[1]
+        else:
+            try:
+                result = classifier.classify(
+                    text, previous_workflow=previous_workflow, draft_action=draft_action, fast=False
+                )
+                intent, source, reason = str(result.intent), "llm", str(result.reason or "")
+            except Exception:  # noqa: BLE001
+                degraded_detail.append("llm_failed")
+                return IntentDecision(
+                    intent="chitchat",
+                    source="fallback",
+                    reason="model_unavailable_fallback_chitchat",
+                    degraded=True,
+                    degraded_detail=";".join(degraded_detail),
+                )
 
     if intent not in INTENTS:
         # 模型绕过了类型约束也不允许未知节点名进入路由；降级到固定兜底。
@@ -184,6 +182,28 @@ def resolve_turn(
             degraded=True,
             degraded_detail=";".join([*degraded_detail, "invalid_intent"]),
         )
+
+    # 4b) BERT 与 qwen 一致性校验：一致采信为共识；不一致由主模型仲裁，仲裁失败保留 qwen。
+    if bert_pred is not None and source == "qwen":
+        bert_intent, bert_conf = bert_pred
+        if bert_intent == intent:
+            source, reason, confidence = "bert", "consensus_bert_qwen", bert_conf
+        else:
+            qwen_intent = intent
+            try:
+                arbiter = classifier.classify(
+                    text, previous_workflow=previous_workflow, draft_action=draft_action, fast=False
+                )
+                arbiter_intent = str(arbiter.intent)
+                if arbiter_intent in INTENTS:
+                    intent, source, confidence = arbiter_intent, "llm", None
+                    reason = f"arbitrate dispute bert={bert_intent} qwen={qwen_intent}"
+                else:
+                    degraded = True
+                    degraded_detail.append("arbiter_invalid")
+            except Exception:  # noqa: BLE001
+                degraded = True
+                degraded_detail.append("arbiter_failed")
 
     intent = _resolve_from_previous(intent, previous_workflow, text)
 
@@ -211,6 +231,7 @@ def resolve_turn(
         intent=intent,
         source=source,
         reason=reason,
+        confidence=confidence,
         write_hint=write_hint,
         degraded=degraded,
         degraded_detail=";".join(degraded_detail),

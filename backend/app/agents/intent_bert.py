@@ -25,23 +25,38 @@ MIN_CONFIDENCE = 0.85
 @lru_cache
 def _bundle() -> dict[str, Any] | None:
     # 缓存包括 None 结果，避免每轮重复检测文件和导入可选依赖；运行中补齐模型后需重新建立进程缓存。
-    if not (_MODEL_DIR / "config.json").exists() or not _MAP_FILE.exists():
-        # 配置或标签任一缺失都不构成完整模型包，直接降级比加载到一半再报错更可控。
-        logger.warning("BERT 意图模型未就绪，路由回退规则+LLM")
+    config_file = _MODEL_DIR / "config.json"
+    if not config_file.exists():
+        logger.warning("BERT 意图模型未就绪（缺少 saved_model/config.json），路由回退 BERT 之后通道")
         return None
     try:
         # torch/transformers 是可选重依赖，只有模型包存在时才导入，轻量部署无需承担启动成本。
         import torch
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
     except Exception as exc:  # noqa: BLE001
-        logger.warning("未安装 intent 依赖，路由回退规则+LLM：%s", exc)
+        logger.warning("未安装 intent 依赖，路由回退 BERT 之后通道：%s", exc)
         return None
-    mapping = json.loads(_MAP_FILE.read_text(encoding="utf-8"))
+    # 标签映射优先读 label_mapping.json；缺失时回退到 saved_model/config.json 自带的 id2label
+    # （训练产物里已写死标签，无需再依赖额外的 data/label_mapping.json，该文件被 .gitignore 忽略）。
+    mapping_file = _MAP_FILE if _MAP_FILE.exists() else config_file
+    try:
+        mapping = json.loads(mapping_file.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("BERT 标签映射读取失败，路由回退 BERT 之后通道：%s", exc)
+        return None
+    raw_id2label = mapping.get("id2label") if isinstance(mapping, dict) else None
+    if not raw_id2label:
+        logger.warning("BERT 意图模型未就绪（缺少 id2label 标签映射），路由回退 BERT 之后通道")
+        return None
     # JSON 对象键只能是字符串，还原成整数后才能用 argmax 的下标查标签。
-    id2label = {int(k): v for k, v in mapping["id2label"].items()}
-    # local_files_only 禁止启动或首轮请求访问模型仓库，保证分类延迟和离线行为可预测。
-    tokenizer = AutoTokenizer.from_pretrained(str(_MODEL_DIR), local_files_only=True)
-    model = AutoModelForSequenceClassification.from_pretrained(str(_MODEL_DIR), local_files_only=True)
+    id2label = {int(k): v for k, v in raw_id2label.items()}
+    try:
+        # local_files_only 禁止启动或首轮请求访问模型仓库，保证分类延迟和离线行为可预测。
+        tokenizer = AutoTokenizer.from_pretrained(str(_MODEL_DIR), local_files_only=True)
+        model = AutoModelForSequenceClassification.from_pretrained(str(_MODEL_DIR), local_files_only=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("BERT 意图模型加载失败，路由回退 BERT 之后通道：%s", exc)
+        return None
     # eval 关闭训练期随机层；device 与模型一起缓存，后续每轮只迁移本轮张量。
     model.eval()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

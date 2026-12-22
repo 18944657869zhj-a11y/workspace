@@ -162,6 +162,72 @@ def test_write_hint_from_classifier_is_sanitized(monkeypatch) -> None:
     assert resolve_turn("随便聊聊").write_hint == ""
 
 
+def test_bert_qwen_consensus_and_dispute_arbitration(monkeypatch) -> None:
+    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: {"stub": True})
+    # 一致：采信共识，source=bert 并带上 BERT 置信度
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.predict_intent",
+        lambda text: {"intent": "fridge_status", "confidence": 0.93, "source": "bert"},
+    )
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify",
+        lambda *a, **k: RouteResult(intent="fridge_status", reason="q"),
+    )
+    decision = resolve_turn("冰箱里有什么临期的")
+    assert decision.source == "bert"
+    assert decision.reason == "consensus_bert_qwen"
+    assert decision.confidence == 0.93
+
+    # 不一致：主模型仲裁（fast=False），保留 qwen 结果作为参考
+    seen: list[bool] = []
+
+    def clf(text, *, previous_workflow="", draft_action="", fast=True):
+        seen.append(fast)
+        return RouteResult(intent="meals" if fast else "profile", reason="x")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", clf)
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.predict_intent",
+        lambda text: {"intent": "guide", "confidence": 0.98, "source": "bert"},
+    )
+    decision = resolve_turn("把忌口里的香菜去掉")
+    assert seen == [True, False]
+    assert decision.intent == "profile"
+    assert decision.source == "llm"
+    assert "arbitrate" in decision.reason
+
+    # 仲裁失败：保留 qwen 结果并标 degraded
+    def flaky(text, *, previous_workflow="", draft_action="", fast=True):
+        if fast:
+            return RouteResult(intent="meals", reason="q")
+        raise RuntimeError("arbiter down")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", flaky)
+    decision = resolve_turn("把午餐删了")
+    assert decision.intent == "meals"
+    assert decision.source == "qwen"
+    assert decision.degraded is True
+    assert "arbiter_failed" in decision.degraded_detail
+
+
+def test_qwen_failed_uses_bert_prior(monkeypatch) -> None:
+    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: {"stub": True})
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.predict_intent",
+        lambda text: {"intent": "fridge_status", "confidence": 0.95, "source": "bert"},
+    )
+
+    def boom(*_a, **_k):
+        raise RuntimeError("ollama down")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", boom)
+    decision = resolve_turn("冰箱里有什么临期的")
+    assert decision.intent == "fridge_status"
+    assert decision.source == "bert"
+    assert decision.degraded is True
+    assert "qwen_failed" in decision.degraded_detail
+
+
 def test_prepare_run_decides_once_and_route_reuses_decision(monkeypatch) -> None:
     _no_bert(monkeypatch)
     from app.agents import orchestrator, runtime
