@@ -825,3 +825,166 @@ def test_fridge_delete_ask_does_not_become_meal_draft(monkeypatch) -> None:
     finally:
         db.close()
         engine.dispose()
+
+
+def test_single_agent_graph_approve_commits(monkeypatch) -> None:
+    """新图端到端：模型调 guarded 写工具 → interrupt → resume approve → 真落库。"""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app.agents.runtime import resume_assistant
+    from tests.fake_chat import ScriptedChatModel
+
+    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ScriptedChatModel())
+    engine, db = _db()
+    try:
+        user = User(username="graph_approve", password_hash="x")
+        db.add(user)
+        db.flush()
+        tomato = FridgeItem(user_id=user.id, name="西红柿", quantity="1个", category="蔬果")
+        db.add(tomato)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        saver = InMemorySaver()
+        thread = f"{user.id}:graph-approve"
+
+        async def collect():
+            events = []
+            async for kind, data in stream_assistant(
+                user_id=user.id,
+                session_id="graph-approve",
+                packed_messages=[{"role": "user", "content": "帮我把西红柿删了"}],
+                tools=tools,
+                checkpointer=saver,
+                thread_id=thread,
+            ):
+                events.append((kind, data))
+            return events
+
+        events = asyncio.run(collect())
+        assert [kind for kind, _ in events] == ["interrupt"]
+        assert events[0][1]["action_requests"][0]["name"] == "delete_fridge_item"
+
+        out = asyncio.run(
+            resume_assistant(
+                user_id=user.id,
+                session_id="graph-approve",
+                decisions=[{"type": "approve"}],
+                tools=tools,
+                previous_workflow="fridge_status",
+                checkpointer=saver,
+                thread_id=thread,
+            )
+        )
+        assert out["answer"] == "已按确认完成。"
+        db.expire_all()
+        left = [
+            row.name
+            for row in db.scalars(
+                select(FridgeItem).where(
+                    FridgeItem.user_id == user.id, FridgeItem.is_deleted.is_(False)
+                )
+            )
+        ]
+        assert "西红柿" not in left
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
+    """必测项：取消确认后模型仍说「已删除」，守卫必须替换文案并写账本镜像。"""
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app.agents.runtime import resume_assistant
+
+    class ClaimModel(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "claim-model"
+
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+            last_tool = next((m for m in reversed(messages) if isinstance(m, ToolMessage)), None)
+            if last_tool is not None:
+                return ChatResult(
+                    generations=[ChatGeneration(message=AIMessage(content="已帮你删除西红柿。"))]
+                )
+            return ChatResult(
+                generations=[
+                    ChatGeneration(
+                        message=AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "delete_fridge_item",
+                                    "args": {},
+                                    "id": "w1",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    )
+                ]
+            )
+
+    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ClaimModel())
+    engine, db = _db()
+    try:
+        user = User(username="graph_cancel", password_hash="x")
+        db.add(user)
+        db.flush()
+        tomato = FridgeItem(user_id=user.id, name="西红柿", quantity="1个", category="蔬果")
+        db.add(tomato)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        saver = InMemorySaver()
+        thread = f"{user.id}:graph-cancel"
+
+        async def collect():
+            events = []
+            async for kind, data in stream_assistant(
+                user_id=user.id,
+                session_id="graph-cancel",
+                packed_messages=[{"role": "user", "content": "帮我把西红柿删了"}],
+                tools=tools,
+                checkpointer=saver,
+                thread_id=thread,
+            ):
+                events.append((kind, data))
+            return events
+
+        events = asyncio.run(collect())
+        assert [kind for kind, _ in events] == ["interrupt"]
+
+        out = asyncio.run(
+            resume_assistant(
+                user_id=user.id,
+                session_id="graph-cancel",
+                decisions=[{"type": "reject"}],
+                tools=tools,
+                previous_workflow="fridge_status",
+                checkpointer=saver,
+                thread_id=thread,
+            )
+        )
+        assert "我还没有执行这项修改" in out["answer"]
+        db.expire_all()
+        left = [
+            row.name
+            for row in db.scalars(
+                select(FridgeItem).where(
+                    FridgeItem.user_id == user.id, FridgeItem.is_deleted.is_(False)
+                )
+            )
+        ]
+        assert "西红柿" in left
+        guard = out["meta"]["decision"]["guard"]
+        assert guard["claimed_without_commit"] is True
+    finally:
+        db.close()
+        engine.dispose()

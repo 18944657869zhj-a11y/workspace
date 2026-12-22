@@ -9,7 +9,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from app.agents.intent_bert import MIN_CONFIDENCE, _bundle, predict_intent
+from app.agents.understanding.intent_bert import MIN_CONFIDENCE, _bundle, predict_intent
 from app.agents.memory import is_chitchat
 from app.agents.understanding import classify as classifier
 from app.agents.understanding.boundary import boundary_intent, is_medical

@@ -7,9 +7,8 @@ guard_write 是写链路的入口守卫：为 WRITE_TOOLS 中每个动作名生�
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any
+from typing import Any
 
-from langchain.tools import InjectedState
 from langchain_core.tools import BaseTool, tool
 from sqlalchemy.orm import Session
 
@@ -69,16 +68,13 @@ def guard_write(name: str) -> BaseTool:
     """同名写工具：先对账并 interrupt，确认后由 run_write 调内层落库工具。"""
 
     @tool(name)
-    async def guarded(
-        payload: str = "",
-        state: Annotated[dict, InjectedState] = None,  # type: ignore[assignment]
-    ) -> str:
+    async def guarded(payload: str = "") -> str:
         """修改用户数据。先核对真实对象并弹出确认卡，用户确认前不会入库。payload 可留空，以用户原话为准。"""
-        # 从 contextvar 取当前图运行状态与工具集，合并注入的 state
-        from app.agents.call_ctx import current_state, current_tools
+        # 自研工具节点不注入 InjectedState：状态统一从当前调用的 ContextVar 读取。
+        from app.agents.kernel.context import current_state, current_tools
         from app.agents.write_flow import invoke_guarded_write
 
-        merged = {**current_state(), **(state or {})}
+        merged = dict(current_state())
         # 模型有时把整理好的完整字段放进 payload，透传给写流程作为补充抽取文本。
         if str(payload or "").strip():
             merged["write_payload"] = str(payload).strip()

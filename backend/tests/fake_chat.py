@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -46,6 +47,18 @@ class ScriptedChatModel(BaseChatModel):
             not messages or messages[-1] is last_tool or isinstance(messages[-1], ToolMessage)
         ):
             content = last_tool.content if isinstance(last_tool.content, str) else str(last_tool.content)
+            # 写工具返回结构化 JSON（committed/message）：模拟真实模型读 message 后自然语言回复。
+            try:
+                data = json.loads(content)
+            except (TypeError, json.JSONDecodeError):
+                data = None
+            if isinstance(data, dict) and ("committed" in data or "error" in data):
+                if data.get("committed") is True:
+                    content = "已按确认完成。"
+                elif data.get("message"):
+                    content = str(data["message"])
+                elif data.get("error"):
+                    content = f"操作失败：{data['error']}"
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content=content))])
         intent = _fake_intent(text)
         action = write_action(intent, text)

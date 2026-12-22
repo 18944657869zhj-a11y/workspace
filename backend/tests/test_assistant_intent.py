@@ -228,42 +228,182 @@ def test_qwen_failed_uses_bert_prior(monkeypatch) -> None:
     assert "qwen_failed" in decision.degraded_detail
 
 
-def test_prepare_run_decides_once_and_route_reuses_decision(monkeypatch) -> None:
+def test_understand_node_decides_once_and_ledger_has_source(monkeypatch) -> None:
     _no_bert(monkeypatch)
-    from app.agents import orchestrator, runtime
+    from langchain_core.messages import HumanMessage
+
+    from app.agents.kernel.graph import understand_node
+    from app.agents.observability.ledger import ledger_for_result
+    from app.agents.understanding import resolver as resolver_mod
 
     calls = {"n": 0}
-    real = orchestrator.resolve_turn
+    real = resolver_mod.resolve_turn
 
     def counting(*args, **kwargs):
         calls["n"] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr("app.agents.orchestrator.resolve_turn", counting)
+    monkeypatch.setattr("app.agents.kernel.graph.resolve_turn", counting)
+    state = {
+        "messages": [HumanMessage(content="帮我把西红柿删了")],
+        "user_id": 1,
+        "session_id": "",
+        "active_workflow": "",
+        "previous_workflow": "",
+    }
+    out = asyncio.run(understand_node(state))
+    # 一轮只判定一次：understand 是图内唯一判定入口，prepare_run 不再预判。
+    assert calls["n"] == 1
+    assert out["intent"] == "fridge_status"
+    assert out["intent_decision"]["source"]
+    ledger = ledger_for_result(
+        {
+            "intent_decision": out["intent_decision"],
+            "intent": out["intent"],
+            "user_id": 1,
+            "session_id": "s",
+            "agent_rounds": 1,
+            "agent_tool_calls": [],
+            "skill_tools": [],
+        }
+    )
+    assert ledger["intent"]["source"] == out["intent_decision"]["source"]
+    assert ledger["degraded"]["flag"] is True
+    assert ledger["agent"]["rounds"] == 1
+
+
+def test_prepare_run_has_no_decision_entry(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    from app.agents import runtime
+
     _graph, _config, payload = asyncio.run(
         runtime.prepare_run(
             user_id=1,
-            session_id="single-pass",
+            session_id="",
             packed_messages=[{"role": "user", "content": "帮我把西红柿删了"}],
             forced_intent=None,
             tools=[],
             previous_workflow="",
             active_workflow="",
             checkpointer=None,
-            thread_id="1:single-pass",
+            thread_id="1:no-decision",
         )
     )
-    assert calls["n"] == 1
-    assert payload["intent_decision"]["source"]
-    assert payload["intent"] == "fridge_status"
-    # 账本从 state.intent_decision 取 source/degraded，不再依赖图节点名。
-    from app.agents.observability.ledger import ledger_for_result
+    # prepare_run 不再判定意图、不再回填 forced_intent / intent_decision。
+    assert "intent_decision" not in payload
+    assert "intent" not in payload
+    assert payload["forced_intent"] is None
 
-    ledger = ledger_for_result(
-        {"intent_decision": payload["intent_decision"], "user_id": 1, "session_id": "single-pass"}
+
+def test_ledger_failure_does_not_break_answer(monkeypatch) -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.agents.kernel import result as result_mod
+
+    def boom(*_a, **_k):
+        raise RuntimeError("ledger serialization down")
+
+    monkeypatch.setattr(result_mod, "ledger_for_result", boom)
+    out = result_mod.result_payload({"messages": [AIMessage(content="少盐多喝水。")], "intent": "guide"}, "")
+    assert out["answer"] == "少盐多喝水。"
+    assert "decision" not in out["meta"]
+
+
+def test_agent_max_rounds_caps_tool_loop(monkeypatch) -> None:
+    from app.agents.kernel import graph as graph_mod
+
+    class _Settings:
+        agent_max_rounds = 1
+
+    monkeypatch.setattr(graph_mod, "get_settings", lambda: _Settings())
+    out = asyncio.run(
+        graph_mod.agent_model_node(
+            {"intent": "chitchat", "agent_rounds": 1, "messages": [], "user_id": 1, "session_id": "s"}
+        )
     )
-    assert ledger["intent"]["source"] == payload["intent_decision"]["source"]
-    assert ledger["degraded"]["flag"] is True
-    # route 节点只读 state 里已产出的决策，不再第二次调用 resolver。
-    asyncio.run(orchestrator._route_node(payload))
-    assert calls["n"] == 1
+    msg = out["messages"][0]
+    assert "上限" in msg.content
+    assert not getattr(msg, "tool_calls", None)
+
+
+def test_agent_tools_bind_call_and_concurrent_isolation() -> None:
+    import json
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import tool
+
+    from app.agents.kernel.context import bind_call
+    from app.agents.kernel.graph import agent_tools_node
+
+    def make_tool(uid: int):
+        @tool("get_profile")
+        async def get_profile(payload: str = "") -> str:
+            """返回档案。"""
+            from app.agents.kernel.context import current_state
+
+            return json.dumps({"uid": uid, "state_uid": current_state().get("user_id")}, ensure_ascii=False)
+
+        return get_profile
+
+    async def run(uid: int):
+        bind_call(tools=[make_tool(uid)], state={"user_id": uid})
+        state = {
+            "user_id": uid,
+            "session_id": f"s{uid}",
+            "intent": "profile",
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "get_profile", "args": {}, "id": f"call-{uid}", "type": "tool_call"}
+                    ],
+                )
+            ],
+        }
+        out = await agent_tools_node(state)
+        return json.loads(out["messages"][0].content)
+
+    async def main():
+        return await asyncio.gather(run(1), run(2))
+
+    first, second = asyncio.run(main())
+    # 两个用户并发：各自工具表与 state 不串号
+    assert first == {"uid": 1, "state_uid": 1}
+    assert second == {"uid": 2, "state_uid": 2}
+
+
+def test_step_events_cover_understand_and_agent(monkeypatch) -> None:
+    from langchain_core.messages import HumanMessage
+
+    from app.agents.kernel.graph import agent_model_node, understand_node
+    from app.agents.observability import events as events_mod
+
+    monkeypatch.setattr(events_mod, "_enabled", lambda: True)
+    captured: list[dict] = []
+    monkeypatch.setattr(
+        "langgraph.config.get_stream_writer", lambda: (lambda payload: captured.append(payload))
+    )
+    _no_bert(monkeypatch)
+
+    class _Model:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            from langchain_core.messages import AIMessage
+
+            return AIMessage(content="好的")
+
+    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: _Model())
+    state = {
+        "messages": [HumanMessage(content="你好")],
+        "user_id": 1,
+        "session_id": "",
+        "active_workflow": "",
+        "previous_workflow": "",
+    }
+    out = asyncio.run(understand_node(state))
+    asyncio.run(agent_model_node({**state, **out}))
+    stages = [item.get("stage") for item in captured]
+    assert "understand" in stages
+    assert "agent" in stages

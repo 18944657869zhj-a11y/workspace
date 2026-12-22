@@ -1,0 +1,74 @@
+[
+  {
+    "metric": "intent_per_class",
+    "total": 126,
+    "per_intent_recall": {
+      "chitchat": 1.0,
+      "fridge_status": 1.0,
+      "guide": 1.0,
+      "kitchen": 1.0,
+      "label": 1.0,
+      "meal_plan": 1.0,
+      "meals": 0.9286,
+      "nutrition": 1.0,
+      "profile": 1.0,
+      "refuse_or_handoff": 1.0,
+      "shiyun": 1.0
+    },
+    "write_turn": {
+      "ok": 32,
+      "total": 32,
+      "recall": 1.0
+    },
+    "confusion": {
+      "chitchat": {
+        "chitchat": 10
+      },
+      "fridge_status": {
+        "fridge_status": 17
+      },
+      "guide": {
+        "guide": 12
+      },
+      "kitchen": {
+        "kitchen": 10
+      },
+      "label": {
+        "label": 10
+      },
+      "meal_plan": {
+        "meal_plan": 10
+      },
+      "meals": {
+        "meals": 13,
+        "nutrition": 1
+      },
+      "nutrition": {
+        "nutrition": 10
+      },
+      "profile": {
+        "profile": 13
+      },
+      "refuse_or_handoff": {
+        "refuse_or_handoff": 10
+      },
+      "shiyun": {
+        "shiyun": 10
+      }
+    },
+    "acceptable_confusions": {
+      "kitchen": [
+        "guide"
+      ],
+      "nutrition": [
+        "meals"
+      ],
+      "meals": [
+        "nutrition"
+      ]
+    },
+    "unacceptable_confusions": [],
+    "failed_classes": {},
+    "passed": true
+  }
+]

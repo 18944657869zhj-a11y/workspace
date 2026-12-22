@@ -40,7 +40,7 @@ def test_anaphoric_delete_rewrites_to_full_command(monkeypatch) -> None:
     ]
 
     monkeypatch.setattr(
-        "app.agents.rewrite.invoke_structured",
+        "app.agents.understanding.rewrite.invoke_structured",
         lambda *a, **k: RewriteOut(rewritten="把冰箱里的青草蛋糕删了", changed=True),
     )
     assert rewrite_user_turn(history, "把他删了") == "把冰箱里的青草蛋糕删了"
@@ -52,7 +52,7 @@ def test_rewrite_uses_model_and_keeps_original_on_failure(monkeypatch) -> None:
     from app.agents.rewrite import RewriteOut
 
     monkeypatch.setattr(
-        "app.agents.rewrite.invoke_structured",
+        "app.agents.understanding.rewrite.invoke_structured",
         lambda *a, **k: RewriteOut(rewritten="把健康档案里的体重改成56.5kg", changed=True),
     )
     assert rewrite_user_turn(history, "改成56.5") == "把健康档案里的体重改成56.5kg"
@@ -60,7 +60,7 @@ def test_rewrite_uses_model_and_keeps_original_on_failure(monkeypatch) -> None:
     def boom(*_a, **_k):
         raise RuntimeError("llm down")
 
-    monkeypatch.setattr("app.agents.rewrite.invoke_structured", boom)
+    monkeypatch.setattr("app.agents.understanding.rewrite.invoke_structured", boom)
     assert rewrite_user_turn(history, "改成56.5") == "改成56.5"
 
 
@@ -73,21 +73,21 @@ def test_rewrite_respects_changed_flag_and_keeps_ingredient_name(monkeypatch) ->
     from app.agents.rewrite import RewriteOut
 
     monkeypatch.setattr(
-        "app.agents.rewrite.invoke_structured",
+        "app.agents.understanding.rewrite.invoke_structured",
         lambda *a, **k: RewriteOut(rewritten="冰箱里没有过期食材。", changed=False),
     )
     assert rewrite_user_turn(history, "蛋糕") == "蛋糕"
 
     # changed=true 但丢掉食材名同样拒绝，回落原话。
     monkeypatch.setattr(
-        "app.agents.rewrite.invoke_structured",
+        "app.agents.understanding.rewrite.invoke_structured",
         lambda *a, **k: RewriteOut(rewritten="冰箱是空的。", changed=True),
     )
     assert rewrite_user_turn(history, "蛋糕") == "蛋糕"
 
     # 正常补全保留名字时采用改写。
     monkeypatch.setattr(
-        "app.agents.rewrite.invoke_structured",
+        "app.agents.understanding.rewrite.invoke_structured",
         lambda *a, **k: RewriteOut(rewritten="把蛋糕加入冰箱", changed=True),
     )
     assert rewrite_user_turn(history, "蛋糕") == "把蛋糕加入冰箱"
@@ -95,7 +95,7 @@ def test_rewrite_respects_changed_flag_and_keeps_ingredient_name(monkeypatch) ->
 
 def test_rewrite_packed_user_only_changes_last_user_message(monkeypatch) -> None:
     monkeypatch.setattr(
-        "app.agents.rewrite.rewrite_user_turn",
+        "app.agents.understanding.rewrite.rewrite_user_turn",
         lambda history, text: "把健康档案里的体重改成56.5kg",
     )
     packed = [

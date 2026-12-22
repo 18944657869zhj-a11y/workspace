@@ -1,7 +1,6 @@
 """决策账本（TurnLedger）：一次 turn 一条结构化记录，替代"按图节点名猜分支"。"""
 
-# 阶段 2 起填充头、意图段（来自 state.intent_decision）与降级标记；
-# 其余段落由阶段 3 的写链路/守卫/可观测继续补齐。观测失败不得影响主流程。
+# 只产出观测，不参与决策；所有字段构造都在 try 内，账本失败不得影响回答。
 from __future__ import annotations
 
 import uuid
@@ -12,7 +11,7 @@ from typing import Any
 @dataclass
 class IntentSection:
     value: str = ""
-    # source 是核心字段：区分判定来自 boundary / chitchat / sticky / bert / qwen / llm / forced / default / fallback。
+    # source 区分判定来自 boundary / chitchat / sticky / bert / qwen / llm / forced / default / fallback。
     source: str = "unknown"
     confidence: float | None = None
     reason: str = ""
@@ -41,7 +40,12 @@ class TurnLedger:
         return asdict(self)
 
 
-def ledger_for_result(result: dict[str, Any]) -> dict[str, Any]:
+def ledger_for_result(
+    result: dict[str, Any],
+    *,
+    claimed_without_commit: bool = False,
+    prelude_leaked: bool = False,
+) -> dict[str, Any]:
     """从本轮图状态构造账本；任何异常都返回空字典，绝不影响回答。"""
     try:
         decision = result.get("intent_decision")
@@ -49,6 +53,9 @@ def ledger_for_result(result: dict[str, Any]) -> dict[str, Any]:
         intent_value = str(
             decision.get("intent") or result.get("intent") or result.get("active_workflow") or ""
         )
+        prefetch = result.get("prefetch")
+        prefetch = prefetch if isinstance(prefetch, dict) else {}
+        tool_calls = result.get("agent_tool_calls")
         ledger = TurnLedger(
             user_id=int(result.get("user_id") or 0) or None,
             session_id=str(result.get("session_id") or ""),
@@ -63,6 +70,24 @@ def ledger_for_result(result: dict[str, Any]) -> dict[str, Any]:
             degraded={
                 "flag": bool(decision.get("degraded") or False),
                 "detail": str(decision.get("degraded_detail") or ""),
+            },
+            skills={
+                "name": intent_value,
+                "tools": list(result.get("skill_tools") or []),
+            },
+            prefetch={
+                "tools": list(prefetch.get("tools") or []),
+                "ok": bool(prefetch.get("ok", True)),
+                "ms": int(prefetch.get("ms") or 0),
+            },
+            agent={
+                "rounds": int(result.get("agent_rounds") or 0),
+                "tool_calls": list(tool_calls) if isinstance(tool_calls, list) else [],
+                "ms": 0,
+            },
+            guard={
+                "claimed_without_commit": bool(claimed_without_commit),
+                "prelude_leaked": bool(prelude_leaked),
             },
         )
         return ledger.to_dict()
