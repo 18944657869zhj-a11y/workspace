@@ -1,0 +1,28 @@
+{
+  "label2id": {
+    "guide": 0,
+    "fridge_status": 1,
+    "meals": 2,
+    "nutrition": 3,
+    "profile": 4,
+    "meal_plan": 5,
+    "kitchen": 6,
+    "shiyun": 7,
+    "label": 8,
+    "chitchat": 9,
+    "refuse_or_handoff": 10
+  },
+  "id2label": {
+    "0": "guide",
+    "1": "fridge_status",
+    "2": "meals",
+    "3": "nutrition",
+    "4": "profile",
+    "5": "meal_plan",
+    "6": "kitchen",
+    "7": "shiyun",
+    "8": "label",
+    "9": "chitchat",
+    "10": "refuse_or_handoff"
+  }
+}
