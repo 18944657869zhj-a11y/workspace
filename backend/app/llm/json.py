@@ -86,16 +86,24 @@ def invoke_structured(
     user: str,
     *,
     feature: str = "chat",
+    temperature: float | None = None,
 ) -> T:
-    """官方 Structured Outputs；失败则文本调用 + parse_json + Pydantic 校验。"""
+    """官方 Structured Outputs；失败则文本调用 + parse_json + Pydantic 校验。
+
+    temperature 显式传入时绑定到本次调用（如意图分类用 0 保证可复现），未传则沿用模型默认。
+    """
     messages = [SystemMessage(system), HumanMessage(user)]
     config = trace_config("chat_structured", feature=feature)
+    model = _chat_for(feature)
+    if temperature is not None:
+        # 复制一份模型配置而不是复用单例：保证本次调用温度固定，不污染其他调用方。
+        model = model.model_copy(update={"temperature": temperature})
     try:
-        bound = _chat_for(feature).with_structured_output(schema)
+        bound = model.with_structured_output(schema)
         return _coerce_schema(schema, bound.invoke(messages, config=config))
     except Exception as exc:  # noqa: BLE001
         logger.warning("structured_output 失败，回落 parse_json：%s", exc)
-        message = _chat_for(feature).invoke(
+        message = model.invoke(
             messages, config=trace_config("chat_json_fallback", feature=feature)
         )
         return schema.model_validate(parse_json(message.text))

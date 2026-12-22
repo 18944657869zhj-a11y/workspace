@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_base_url: str = "http://localhost:3000"
+    # 助手调试开关：开启后推送 step 事件（默认关，观测默认 no-op）
+    debug_assistant: bool = False
 
     # 鉴权（JWT）
     jwt_secret: str = "shanshijia-dev-secret-change-in-production"

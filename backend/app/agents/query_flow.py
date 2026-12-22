@@ -11,6 +11,7 @@ from typing import Any
 from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
+from app.agents.observability.events import step
 from app.agents.runtime import invoke_tool, last_user_text
 
 # 注入给专科的事实前缀：模型只能依据这些数字作答，禁止改写或补造
@@ -106,6 +107,8 @@ def make_load_node(intent: str):
         # 预取工具从会话上下文取 user_id，必须先把本轮 state 绑上
         # 同时回绑工具可保证续跑或嵌套子图后仍使用当前请求实例。
         bind_call(state=dict(state), tools=tools)
+        # step 事件仅在 debug_assistant 开启时推送，默认 no-op。
+        step("prefetch", intent=intent)
         # 返回增量 messages，由 AssistantState 的合并器追加到父图而不是覆盖历史。
         return await load_intent_facts(intent, state, tools)
 

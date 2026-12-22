@@ -4,6 +4,7 @@
 # 下游 query_flow 只读事实，write_flow 通过 guarded 工具暂停确认；父图本身不直接操作数据库。
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Sequence
 
 from langchain_core.messages import AIMessage
@@ -13,18 +14,15 @@ from langgraph.types import Command
 
 from app.agents.call_ctx import bind_call, current_tools
 from app.agents.catalog import SPECIALISTS, tools_for
-from app.agents.intent import resolve_intent
+from app.agents.observability.events import step
 from app.agents.query_flow import make_load_node
 from app.agents.runtime import last_user_text
 from app.agents.safety.responses import LABEL_TEXT, NO_PENDING_TEXT, REFUSE_TEXT
 from app.agents.specialist import init_specialist_agent
 from app.agents.state import AssistantState
-from app.agents.write_detect import (
-    fridge_delete_followup,
-    is_query_turn,
-    is_write_turn,
-    write_action,
-)
+from app.agents.understanding.classify import INTENTS
+from app.agents.understanding.resolver import IntentDecision, resolve_turn
+from app.agents.write_detect import write_action
 from app.agents.write_flow import last_write_draft, run_write
 from app.agents.writes.contract import WRITE_TOOLS
 from app.agents.writes.policy import is_ack_confirmation
@@ -43,6 +41,27 @@ def _query_goto(intent: str) -> str:
     return intent
 
 
+def turn_decision(
+    text: str,
+    *,
+    forced: str | None = None,
+    previous_workflow: str = "",
+    draft: dict[str, Any] | None = None,
+    user_id: int = 0,
+    session_id: str = "",
+) -> IntentDecision:
+    """本轮唯一意图决策：读取未完成写草稿后交给 understanding.resolver，一轮只判一次。"""
+    # 这里的 draft 是追问阶段的 Redis 业务草稿，不等于 checkpoint 上尚未确认的 interrupt 卡。
+    if draft is None and session_id:
+        draft = last_write_draft(user_id, session_id)
+    return resolve_turn(
+        text,
+        forced=forced,
+        previous_workflow=previous_workflow,
+        draft=draft,
+    )
+
+
 def turn_intent(
     text: str,
     *,
@@ -51,30 +70,14 @@ def turn_intent(
     user_id: int = 0,
     session_id: str = "",
 ) -> str:
-    """本轮意图：先走通用路由，再用未完成的写草稿把跟进句拉回原专科。"""
-    # 第一轮分类只依据文本和工作流；下面的草稿纠偏处理"克重多少""刚才那个"等缺乏领域词的续句。
-    intent = resolve_intent(
+    """兼容入口：返回意图字符串；新链路请用 turn_decision 拿完整决策。"""
+    return turn_decision(
         text,
         forced=forced,
         previous_workflow=previous_workflow,
-    )
-    # 这里的 draft 是追问阶段的 Redis 业务草稿，不等于 checkpoint 上尚未确认的 interrupt 卡。
-    draft = last_write_draft(user_id, session_id) if session_id else None
-    fridge_draft = isinstance(draft, dict) and draft.get("action") == "delete_fridge_item"
-    # 冰箱删除还没确认时，跟进句继续走冰箱专科，避免被当成新查询
-    if fridge_draft and (fridge_delete_followup(text) or is_write_turn("fridge_status", text)):
-        return "fridge_status"
-    if (
-        isinstance(draft, dict)
-        and draft.get("action") != "delete_fridge_item"
-        and not is_query_turn(text)
-        and intent in {"meals", "guide", "refuse_or_handoff"}
-    ):
-        # 记餐追问克重时，模型可能漂到指南或医疗拒答；有未完成草稿就拉回记餐。
-        # 明确查询句不纠偏，用户可以在草稿未完成的间隙正常问指南或查记餐。
-        return "meals"
-
-    return intent
+        user_id=user_id,
+        session_id=session_id,
+    ).intent
 
 
 def _live_tool(template: BaseTool) -> BaseTool:
@@ -103,21 +106,28 @@ def _live_tool(template: BaseTool) -> BaseTool:
 
 
 async def _route_node(state: AssistantState) -> Command[str]:
-    """父图入口：判定本轮意图，写入状态后 Command 跳到对应专科或预取节点。"""
+    """父图入口：读取本轮意图决策（缺省时才判定），写入状态后 Command 跳到对应节点。"""
     # active 优先于 previous，含糊跟进句应延续最近正在执行的专科。
     previous = state.get("active_workflow") or state.get("previous_workflow") or ""
-    text = last_user_text(state.get("messages") or [])
-    import asyncio
+    stored = state.get("intent_decision")
+    decision = stored if isinstance(stored, dict) and stored.get("intent") in INTENTS else {}
+    if not decision:
+        # 直接调图或旧入口没有携带决策时才判一次；正常链路已在 prepare_run 判好并写入 state。
+        import asyncio
 
-    # 意图判定含同步 BERT/LLM，放到线程里避免堵住事件循环
-    intent = await asyncio.to_thread(
-        turn_intent,
-        text,
-        forced=state.get("forced_intent"),
-        previous_workflow=str(previous) if previous else "",
-        user_id=int(state.get("user_id") or 0),
-        session_id=str(state.get("session_id") or ""),
-    )
+        text = last_user_text(state.get("messages") or [])
+        computed = await asyncio.to_thread(
+            turn_decision,
+            text,
+            forced=state.get("forced_intent"),
+            previous_workflow=str(previous) if previous else "",
+            user_id=int(state.get("user_id") or 0),
+            session_id=str(state.get("session_id") or ""),
+        )
+        decision = computed.to_dict()
+    intent = str(decision["intent"])
+    # step 事件仅在 debug_assistant 开启时通过 custom stream 推送。
+    step("understand", intent=intent, source=str(decision.get("source") or ""))
     # 在跳转前同步调用上下文，load 节点和专科工具无需等待下一个节点重新绑定即可拿到新 intent。
     bind_call(state={**dict(state), "intent": intent, "active_workflow": intent})
     # Command 先到写闸门，由闸门决定强制写节点还是普通专科；previous 留作下一轮跟进参考。
@@ -126,6 +136,7 @@ async def _route_node(state: AssistantState) -> Command[str]:
             "previous_workflow": previous or "",
             "active_workflow": intent,
             "intent": intent,
+            "intent_decision": decision,
         },
         goto="write_gate",
     )

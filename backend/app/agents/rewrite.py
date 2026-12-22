@@ -1,7 +1,7 @@
 """助手问题重写：把多轮省略补成可独立执行的一句，不改账本原文。"""
 
 # AssistantService 在上下文打包后、跑图前调用；只有送入模型的末条用户消息可被改写，MySQL 原话保持不变。
-# 下游意图路由、事实预取和写流程看到的是补全后的指令，因此这里必须宁可不改，也不能添加用户意图。
+# 是否改写只依据指代/省略信号与硬边界，不再依赖规则路由结果；宁可不改，也不能添加用户意图。
 from __future__ import annotations
 
 import re
@@ -9,8 +9,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.agents.intent import _LABEL, _MEDICAL, rule_route
 from app.agents.memory import is_chitchat
+from app.agents.understanding.boundary import is_label, is_medical
 from app.agents.write_detect import is_bare_ingredient
 from app.llm.json import invoke_structured
 
@@ -24,6 +24,10 @@ _DOMAIN = re.compile(
 )
 # 完全由指代构成的句子即使无历史也属于待补全输入；没有可补上下文时会安全回落原话。
 _PRONOUN_ONLY = re.compile(r"^(这个|那个|它|刚才那个|按上次的?)$")
+# 已带具体对象名的完整指令（把X删了/把X改成…）不需要改写，避免模型改动专名。
+_EXPLICIT_OBJECT = re.compile(
+    r"^[把将](?P<obj>[^，。！？,.!?]{1,12}?)(?:删了|删掉|删除|去掉|加上|改成|改为|换掉|加进|放进)"
+)
 
 
 class RewriteOut(BaseModel):
@@ -32,24 +36,31 @@ class RewriteOut(BaseModel):
     changed: bool = Field(default=False, description="是否相对原话做了补全")
 
 
+def _has_explicit_object(blob: str) -> bool:
+    """指令自带具体对象名（非代词）时视为完整指令。"""
+    match = _EXPLICIT_OBJECT.match(blob)
+    return bool(match and not _ANAPHORA.search(match.group("obj")))
+
+
 def needs_rewrite(text: str, history: list[dict[str, Any]] | None = None) -> bool:
     blob = (text or "").strip()
     # 闲聊、医疗和配料表都有固定处理通道，重写反而可能破坏边界判定。
-    if not blob or is_chitchat(blob) or _MEDICAL.search(blob) or _LABEL.search(blob):
+    if not blob or is_chitchat(blob) or is_medical(blob) or is_label(blob):
         return False
     # 工具消息等角色不提供用户指代上下文，只拿真实问答双方文本。
     prior = [item for item in (history or []) if item.get("role") in {"user", "assistant"}]
-    # 代词指代句即使规则能路由到专科，也只判意图不补对象，必须改写补全。
-    # 这条要放在 rule_route 短路之前，否则「把他删了」因含「删了」被当成完整指令跳过。
-    if prior and _ANAPHORA.search(blob) and not _DOMAIN.search(blob):
+    has_domain = bool(_DOMAIN.search(blob))
+    explicit = _has_explicit_object(blob)
+    # 代词指代句（且无对象名与领域词）必须改写补全，例如「把他删了」。
+    if prior and _ANAPHORA.search(blob) and not has_domain and not explicit:
         return True
-    # 明确规则可路由的完整指令直接保留，减少 LLM 延迟和数字/专名被改写的风险。
-    if rule_route(blob):
+    # 已带具体对象名或领域词的完整指令直接保留，减少模型改写改动专名的风险。
+    if explicit or has_domain:
         return False
     if not prior:
         # 无历史时只识别明显的纯指代或缺对象改删句，其它短句不凭空补全。
-        return bool(_PRONOUN_ONLY.match(blob) or (blob.startswith(("改成", "改为", "删了")) and not _DOMAIN.search(blob)))
-    if _FOLLOW.search(blob) and not _DOMAIN.search(blob):
+        return bool(_PRONOUN_ONLY.match(blob) or blob.startswith(("改成", "改为", "删了")))
+    if _FOLLOW.search(blob):
         return True
     # 有历史时极短回答可能是在补充克重、餐次等字段，交给重写模型结合上下文判断。
     return len(blob) <= 12

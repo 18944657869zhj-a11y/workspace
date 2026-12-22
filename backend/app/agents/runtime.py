@@ -20,8 +20,8 @@ from langchain_core.messages import (
 from langgraph.types import Command
 
 from app.agents.call_ctx import bind_call
-from app.agents.intent import resolve_intent
 from app.agents.observability.ledger import ledger_for_result
+from app.agents.understanding.resolver import resolve_turn
 from app.agents.write_detect import is_write_turn
 from app.agents.writes.contract import WRITE_TOOLS
 from app.llm.trace import trace_config
@@ -219,14 +219,18 @@ def hide_write_stream(
     forced_intent: str | None = None,
     previous_workflow: str = "",
     active_workflow: str = "",
+    decision: dict[str, Any] | None = None,
 ) -> bool:
     """写操作轮次不把专科中间文本推给前端，等确认卡或最终结果。"""
     text = _last_packed_user(packed_messages)
-    # active 优先能延续当前专科，forced_intent 则保留调用方明确指定的路由约束。
-    previous = active_workflow or previous_workflow or ""
-    intent = resolve_intent(text, forced=forced_intent, previous_workflow=previous)
+    # 优先复用本轮已产出的意图决策（Single Intent Pass）；直接调用未带决策时才回退判定。
+    chosen = str(decision.get("intent") or "") if isinstance(decision, dict) else ""
+    if not chosen:
+        # active 优先能延续当前专科，forced_intent 则保留调用方明确指定的路由约束。
+        previous = active_workflow or previous_workflow or ""
+        chosen = resolve_turn(text, forced=forced_intent, previous_workflow=previous).intent
     # 只隐藏流式中间正文，不会吞掉 interrupt、最终 result 或确认后的回答。
-    return is_write_turn(intent, text)
+    return is_write_turn(chosen, text)
 
 
 def claimed_write_without_commit(answer: str, messages: list[Any]) -> bool:
@@ -321,7 +325,7 @@ async def prepare_run(
             "previous_workflow": previous_workflow or "",
         },
     )
-    from app.agents.orchestrator import build_assistant_graph, turn_intent
+    from app.agents.orchestrator import build_assistant_graph, turn_decision
 
     graph = build_assistant_graph(tools, checkpointer=checkpointer)
     # thread_id 缺省时退化为 session_id，正常服务层会传入 user_id:session_id 形式的隔离键。
@@ -342,8 +346,8 @@ async def prepare_run(
             # 只有已完成状态才清理；确认卡和其它暂停状态已在上面提前返回。
             await checkpointer.adelete_thread(config["configurable"]["thread_id"])
     previous = active_workflow or previous_workflow or ""
-    # 在进入图前先做一轮意图与草稿纠偏，并写入 forced_intent，route 节点会优先采用这个合法结果。
-    decided = turn_intent(
+    # 本轮意图只判一次：结果写入 state.intent_decision，route 节点与流式层只读不重算。
+    decision = turn_decision(
         _last_packed_user(packed_messages),
         forced=forced_intent,
         previous_workflow=previous,
@@ -355,7 +359,10 @@ async def prepare_run(
         "messages": history_to_messages(packed_messages),
         "user_id": user_id,
         "session_id": session_id,
-        "forced_intent": decided,
+        # forced_intent 仅保留 API 兼容字段，路由以 intent_decision 为准。
+        "forced_intent": forced_intent,
+        "intent": decision.intent,
+        "intent_decision": decision.to_dict(),
         "active_workflow": active_workflow or "",
         "previous_workflow": previous_workflow or "",
     }
@@ -463,13 +470,14 @@ async def stream_assistant(
         snapshot = await graph.aget_state(config)
         yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
         return
-    decided = payload.get("forced_intent") if isinstance(payload, dict) else forced_intent
-    # 写轮次在流开始前计算隐藏开关，避免专科边生成边把未确认操作描述成已完成。
+    # 写轮次在流开始前计算隐藏开关，直接复用本轮已产出的意图决策，不重复判定。
+    decision = payload.get("intent_decision") if isinstance(payload, dict) else None
     hide_deltas = hide_write_stream(
         packed_messages,
-        forced_intent=decided,
+        forced_intent=forced_intent,
         previous_workflow=previous_workflow,
         active_workflow=active_workflow,
+        decision=decision,
     )
     final: dict[str, Any] = {}
     # streamed 用于全文去重和末尾补发，final 只接受父图最终 values。
@@ -477,7 +485,7 @@ async def stream_assistant(
     async for part in graph.astream(
         payload,
         config=config,
-        stream_mode=["messages", "values"],
+        stream_mode=["messages", "values", "custom"],
         subgraphs=True,
         version="v2",
     ):
@@ -488,6 +496,10 @@ async def stream_assistant(
         # 只收父图 values，子图 values 不当最终状态
         if mode == "values" and isinstance(data, dict) and not namespace:
             final = data
+            continue
+        if mode == "custom":
+            # step 事件（debug_assistant 开启时才会由节点发出）
+            yield ("step", data)
             continue
         if mode != "messages" or hide_deltas:
             continue
@@ -573,7 +585,7 @@ async def resume_assistant_stream(
     async for part in graph.astream(
         Command(resume={"decisions": decisions}),
         config=config,
-        stream_mode=["messages", "values"],
+        stream_mode=["messages", "values", "custom"],
         subgraphs=True,
         version="v2",
     ):
@@ -583,6 +595,9 @@ async def resume_assistant_stream(
         # 与普通流式使用同一父图状态筛选规则，子图 values 不会提前触发账本收尾。
         if mode == "values" and isinstance(data, dict) and not namespace:
             final = data
+            continue
+        if mode == "custom":
+            yield ("step", data)
             continue
         if mode != "messages":
             continue

@@ -1,7 +1,7 @@
 """决策账本（TurnLedger）：一次 turn 一条结构化记录，替代"按图节点名猜分支"。"""
 
-# 阶段 1 先落骨架：字段与方案第九节一致，暂只填充头与意图段；
-# 后续阶段由 understand / 写链路 / 守卫逐段补齐，观测失败不得影响主流程。
+# 阶段 2 起填充头、意图段（来自 state.intent_decision）与降级标记；
+# 其余段落由阶段 3 的写链路/守卫/可观测继续补齐。观测失败不得影响主流程。
 from __future__ import annotations
 
 import uuid
@@ -12,7 +12,7 @@ from typing import Any
 @dataclass
 class IntentSection:
     value: str = ""
-    # source 是核心字段：区分判定来自 bert / qwen / llm / forced / sticky，未知时显式写 unknown。
+    # source 是核心字段：区分判定来自 boundary / chitchat / sticky / bert / qwen / llm / forced / default / fallback。
     source: str = "unknown"
     confidence: float | None = None
     reason: str = ""
@@ -44,14 +44,26 @@ class TurnLedger:
 def ledger_for_result(result: dict[str, Any]) -> dict[str, Any]:
     """从本轮图状态构造账本；任何异常都返回空字典，绝不影响回答。"""
     try:
-        intent_value = str(result.get("intent") or result.get("active_workflow") or "")
+        decision = result.get("intent_decision")
+        decision = decision if isinstance(decision, dict) else {}
+        intent_value = str(
+            decision.get("intent") or result.get("intent") or result.get("active_workflow") or ""
+        )
         ledger = TurnLedger(
             user_id=int(result.get("user_id") or 0) or None,
             session_id=str(result.get("session_id") or ""),
             intent=IntentSection(
                 value=intent_value,
-                source=str(result.get("intent_source") or "unknown"),
+                source=str(decision.get("source") or result.get("intent_source") or "unknown"),
+                confidence=decision.get("confidence"),
+                reason=str(decision.get("reason") or ""),
+                needs_rewrite=bool(decision.get("needs_rewrite") or False),
+                write_hint=str(decision.get("write_hint") or ""),
             ),
+            degraded={
+                "flag": bool(decision.get("degraded") or False),
+                "detail": str(decision.get("degraded_detail") or ""),
+            },
         )
         return ledger.to_dict()
     except Exception:  # noqa: BLE001

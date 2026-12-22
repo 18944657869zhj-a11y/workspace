@@ -418,10 +418,12 @@ def test_hide_write_stream_for_colloquial_delete() -> None:
     import app.agents.runtime as runtime
 
     assert not hasattr(runtime, "should_hide_write_stream")
-    assert hide_write_stream([{"role": "user", "content": "帮我把西红柿删了"}])
-    assert hide_write_stream([{"role": "user", "content": "帮我加个西红柿"}])
-    assert not hide_write_stream([{"role": "user", "content": "冰箱里有什么临期的"}])
-    assert not hide_write_stream([{"role": "user", "content": "冰箱里有牛奶吗"}])
+    # 阶段 2 起 hide_write_stream 复用本轮决策（decision），不再二次判定意图。
+    decision = {"intent": "fridge_status", "source": "qwen"}
+    assert hide_write_stream([{"role": "user", "content": "帮我把西红柿删了"}], decision=decision)
+    assert hide_write_stream([{"role": "user", "content": "帮我加个西红柿"}], decision=decision)
+    assert not hide_write_stream([{"role": "user", "content": "冰箱里有什么临期的"}], decision=decision)
+    assert not hide_write_stream([{"role": "user", "content": "冰箱里有牛奶吗"}], decision=decision)
 
 
 def test_nutrition_and_kitchen_load_return_facts_only(monkeypatch) -> None:

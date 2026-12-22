@@ -1,49 +1,168 @@
-"""助手意图：规则短路单测。"""
+"""意图理解契约：边界/黏性/模型通道/兜底/单次判定。规则快照断言已迁黄金集。"""
 
-from app.agents.intent import resolve_intent, rule_route
+from __future__ import annotations
 
+import asyncio
 
-def test_rule_routes_medical_and_fridge() -> None:
-    assert rule_route("帮我确诊一下是不是糖尿病") == "refuse_or_handoff"
-    assert rule_route("冰箱里有什么临期的") == "fridge_status"
-    assert rule_route("帮我删除这个胡萝卜") == "fridge_status"
-    assert rule_route("帮我把西红柿删了") == "fridge_status"
-    assert rule_route("把午餐删了") == "meals"
-    assert rule_route("给我加一份胡萝卜") == "fridge_status"
-    assert rule_route("帮我加个西红柿") == "fridge_status"
-    assert rule_route("帮我把这个物品加进去") == "fridge_status"
-    assert rule_route("把黄瓜的到期日改成明天") == "fridge_status"
-    assert rule_route("删除这餐") == "meals"
-    assert rule_route("删除昨天的午餐") == "meals"
-    assert rule_route("复刻昨天的午餐") == "meals"
-    assert rule_route("你也没删啊", "fridge_status") == "fridge_status"
-    assert rule_route("每天吃多少盐") == "guide"
-    assert rule_route("今天吃了多少") == "meals"
-    assert rule_route("把忌口里的香菜去掉") == "profile"
-    assert rule_route("生成一周方案") == "meal_plan"
-    assert rule_route("今晚吃什么") == "kitchen"
-    assert rule_route("今日食韵") == "shiyun"
-    assert rule_route("帮我看看配料表") == "label"
-    assert rule_route("你好") == "chitchat"
-    assert rule_route("谢谢") == "chitchat"
+from app.agents.intent import resolve_intent
+from app.agents.understanding.classify import RouteResult
+from app.agents.understanding.resolver import resolve_turn
 
 
-def test_forced_intent_wins() -> None:
+def _no_bert(monkeypatch) -> None:
+    # 测试环境不依赖本地 BERT 模型包；缺失时 resolver 必须打 degraded 标记并继续。
+    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: None)
+
+
+def test_forced_intent_wins(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    decision = resolve_turn("随便问问", forced="fridge_status")
+    assert decision.intent == "fridge_status"
+    assert decision.source == "forced"
     assert resolve_intent("随便问问", forced="fridge_status") == "fridge_status"
 
 
-def test_resolve_intent_accepts_previous_workflow_arg() -> None:
-    # 规则命中时不打 LLM；只确认 previous_workflow 形参可用
-    assert resolve_intent("冰箱里有什么临期的", previous_workflow="guide") == "fridge_status"
+def test_boundary_precedes_model(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+
+    def boom(*_a, **_k):
+        raise AssertionError("硬边界不得调用分类模型")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", boom)
+    assert resolve_turn("帮我确诊一下是不是糖尿病").intent == "refuse_or_handoff"
+    assert resolve_turn("我该吃什么药降血脂").intent == "refuse_or_handoff"
+    assert resolve_turn("帮我看看配料表").intent == "label"
+    assert resolve_turn("你好").intent == "chitchat"
+    assert resolve_turn("   ").source == "default"
+    assert resolve_turn("帮我确诊一下是不是糖尿病").source == "boundary"
 
 
-def test_profile_weight_change_and_contradiction_route_deterministically() -> None:
-    assert rule_route("我现在胖了两斤") == "profile"
-    assert resolve_intent("我现在胖了两斤", previous_workflow="profile") == "profile"
-    assert resolve_intent("没变啊", previous_workflow="profile") == "profile"
+def test_sticky_ack_and_contradiction(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    for text in ("确定", "确认", "好的", "嗯"):
+        decision = resolve_turn(text, previous_workflow="fridge_status")
+        assert decision.intent == "fridge_status"
+        assert decision.source == "sticky"
+    decision = resolve_turn("没变啊", previous_workflow="profile")
+    assert decision.intent == "profile"
+    assert decision.source == "sticky"
+    # 没有上轮写流程时确认句不粘，交给语义分类
+    assert resolve_turn("确定").source != "sticky"
 
 
-def test_ack_stays_on_previous_write_workflow() -> None:
-    assert rule_route("确定", "fridge_status") == "fridge_status"
-    assert rule_route("确认", "profile") == "profile"
-    assert rule_route("确定") is None
+def test_draft_delete_followup_sticks_to_fridge(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    decision = resolve_turn(
+        "删掉",
+        previous_workflow="fridge_status",
+        draft={"action": "delete_fridge_item", "item_ids": [1]},
+    )
+    assert decision.intent == "fridge_status"
+    assert decision.source == "sticky"
+
+
+def test_qwen_channel_marks_bert_degraded(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    decision = resolve_turn("冰箱里有什么临期的")
+    assert decision.intent == "fridge_status"
+    assert decision.source == "qwen"
+    assert decision.degraded is True
+    assert "bert_unavailable" in decision.degraded_detail
+
+
+def test_qwen_failed_falls_back_to_main_model(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    calls: list[bool] = []
+
+    def flaky(text, *, previous_workflow="", draft_action="", fast=True):
+        calls.append(fast)
+        if fast:
+            raise RuntimeError("ollama down")
+        return RouteResult(intent="kitchen", reason="main")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", flaky)
+    decision = resolve_turn("推荐个菜谱")
+    assert decision.intent == "kitchen"
+    assert decision.source == "llm"
+    assert decision.degraded is True
+    assert "qwen_failed" in decision.degraded_detail
+    assert calls == [True, False]
+
+
+def test_models_unavailable_fallback_is_degraded(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", boom)
+    decision = resolve_turn("冰箱里有什么临期的")
+    assert decision.intent == "chitchat"
+    assert decision.source == "fallback"
+    assert decision.degraded is True
+    assert "llm_failed" in decision.degraded_detail
+
+
+def test_medical_misclassification_pulled_back_to_previous_write_flow(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify",
+        lambda *a, **k: RouteResult(intent="refuse_or_handoff", reason="mis"),
+    )
+    decision = resolve_turn("记午饭", previous_workflow="meals")
+    # 没有硬医疗词时，模型误报医疗要拉回上轮写流程（原三处重复分支合并为这一处）
+    assert decision.intent == "meals"
+
+
+def test_draft_pullback_when_model_drifts_to_guide(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify",
+        lambda *a, **k: RouteResult(intent="guide", reason="drift"),
+    )
+    decision = resolve_turn(
+        "我不知道多少克", previous_workflow="meals", draft={"action": "log_meal"}
+    )
+    assert decision.intent == "meals"
+    assert decision.source == "sticky"
+
+
+def test_prepare_run_decides_once_and_route_reuses_decision(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    from app.agents import orchestrator, runtime
+
+    calls = {"n": 0}
+    real = orchestrator.resolve_turn
+
+    def counting(*args, **kwargs):
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("app.agents.orchestrator.resolve_turn", counting)
+    _graph, _config, payload = asyncio.run(
+        runtime.prepare_run(
+            user_id=1,
+            session_id="single-pass",
+            packed_messages=[{"role": "user", "content": "帮我把西红柿删了"}],
+            forced_intent=None,
+            tools=[],
+            previous_workflow="",
+            active_workflow="",
+            checkpointer=None,
+            thread_id="1:single-pass",
+        )
+    )
+    assert calls["n"] == 1
+    assert payload["intent_decision"]["source"]
+    assert payload["intent"] == "fridge_status"
+    # 账本从 state.intent_decision 取 source/degraded，不再依赖图节点名。
+    from app.agents.observability.ledger import ledger_for_result
+
+    ledger = ledger_for_result(
+        {"intent_decision": payload["intent_decision"], "user_id": 1, "session_id": "single-pass"}
+    )
+    assert ledger["intent"]["source"] == payload["intent_decision"]["source"]
+    assert ledger["degraded"]["flag"] is True
+    # route 节点只读 state 里已产出的决策，不再第二次调用 resolver。
+    asyncio.run(orchestrator._route_node(payload))
+    assert calls["n"] == 1

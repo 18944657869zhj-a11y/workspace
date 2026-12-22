@@ -4,7 +4,7 @@
 # 状态会进入 LangGraph checkpoint，因此这些键也是确认卡跨轮续跑时恢复现场的业务上下文。
 from __future__ import annotations
 
-from typing import NotRequired
+from typing import Any, NotRequired
 
 from langchain.agents import AgentState
 
@@ -19,6 +19,8 @@ class AssistantState(AgentState):
     previous_workflow: NotRequired[str]  # 上一轮工作流，含糊跟进句可延续
     user_id: NotRequired[int]  # 当前登录用户，工具按此隔离数据
     session_id: NotRequired[str]  # 助手会话 id，checkpoint / 写草稿都按它隔离
-    forced_intent: NotRequired[str | None]  # 前端强制意图；有值时跳过自动路由
+    forced_intent: NotRequired[str | None]  # 前端强制意图（API 兼容字段，deprecated）
+    # 本轮唯一意图决策（IntentDecision.to_dict()）：由 prepare_run/understand 产出，下游只读不重算。
+    intent_decision: NotRequired[dict[str, Any]]
     # 写节点完成追问、取消或落库后都会置位，阻止同一条用户消息再进入专科重复处理。
     write_handled: NotRequired[bool]  # 写流程已处理完本轮，避免专科再生成一遍

@@ -8,8 +8,24 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from app.agents.intent import rule_route
 from app.agents.write_detect import fridge_delete_followup, write_action
+
+# 测试桩用的确定性意图表：不再依赖规则路由，避免改写/测试耦合路由实现。
+_TEST_INTENTS = {
+    "帮我把西红柿删了": "fridge_status",
+    "帮我把冰箱里的榴莲删了": "fridge_status",
+    "冰箱里有什么临期的": "fridge_status",
+    "今晚吃什么": "kitchen",
+    "删除": "fridge_status",
+}
+
+
+def _fake_intent(text: str) -> str:
+    blob = (text or "").strip()
+    for key, intent in _TEST_INTENTS.items():
+        if key in blob:
+            return intent
+    return "guide"
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -31,7 +47,7 @@ class ScriptedChatModel(BaseChatModel):
         ):
             content = last_tool.content if isinstance(last_tool.content, str) else str(last_tool.content)
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content=content))])
-        intent = rule_route(text) or "guide"
+        intent = _fake_intent(text)
         action = write_action(intent, text)
         if not action and fridge_delete_followup(text):
             action = "delete_fridge_item"
