@@ -1,0 +1,13 @@
+[
+  {"id": 1, "name": "guide", "desc": "膳食指南与食品安全知识"},
+  {"id": 2, "name": "fridge_status", "desc": "冰箱库存查询与增删改"},
+  {"id": 3, "name": "meals", "desc": "记餐、复刻、删除饮食记录"},
+  {"id": 4, "name": "nutrition", "desc": "营养汇总、趋势、周报"},
+  {"id": 5, "name": "profile", "desc": "健康档案、过敏原、忌口"},
+  {"id": 6, "name": "meal_plan", "desc": "膳食方案生成保存换餐"},
+  {"id": 7, "name": "kitchen", "desc": "吃什么、菜谱、烹饪、盲盒"},
+  {"id": 8, "name": "shiyun", "desc": "食韵古籍菜谱"},
+  {"id": 9, "name": "label", "desc": "配料表识图引导"},
+  {"id": 10, "name": "chitchat", "desc": "寒暄闲聊"},
+  {"id": 11, "name": "refuse_or_handoff", "desc": "医疗诊断用药拒答"}
+]

@@ -1,4 +1,7 @@
-"""账号注册、登录与演示账号服务。"""
+"""账号注册、登录与演示账号服务。
+
+注册时同步创建默认健康档案并签发 JWT；登录核对 PBKDF2 哈希；体验账号按用户名 demo 幂等创建。
+"""
 
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from app.modules.auth.security import create_access_token, hash_password, verify
 
 
 def _user_dict(user: UserRow) -> dict[str, Any]:
+    # 对外只返回公开字段，绝不带上 password_hash
     return {
         "id": user.id,
         "username": user.username,
@@ -24,10 +28,13 @@ def _user_dict(user: UserRow) -> dict[str, Any]:
 
 
 class AuthService:
+    """封装注册、登录、体验账号三条业务路径。"""
+
     def __init__(self, session: Session) -> None:
         self.session = session
 
     def register(self, payload: RegisterIn) -> dict[str, Any]:
+        # 仅查未删除用户，已注销用户名允许重新注册
         exists = self.session.scalar(
             select(UserRow).where(UserRow.username == payload.username, UserRow.is_deleted.is_(False))
         )
@@ -42,7 +49,7 @@ class AuthService:
         )
         self.session.add(user)
         self.session.flush()
-        # 自动初始化默认健康档案
+        # 自动初始化默认健康档案，避免后续读取档案时为空
         self.session.add(UserProfileRow(user_id=user.id))
         self.session.flush()
 
@@ -53,6 +60,7 @@ class AuthService:
         user = self.session.scalar(
             select(UserRow).where(UserRow.username == payload.username, UserRow.is_deleted.is_(False))
         )
+        # 用户不存在与密码错误返回同一提示，避免用户名枚举
         if user is None or not verify_password(payload.password, user.password_hash):
             raise AppException("用户名或密码错误", code=40100, status_code=401)
         token = create_access_token(user.id, user.username)

@@ -1,4 +1,8 @@
-"""冰箱管家接口：库存增删查、拍照入库、临期预警与清库存菜谱。"""
+"""冰箱管家接口：库存增删查、拍照入库、临期预警与清库存菜谱。
+
+所有端点都经 get_current_user 鉴权并把 user.id 传给服务层做数据隔离；
+涉及 LLM 的识别与菜谱生成端点额外做频率限制。
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ from app.infra.tables import User as UserRow
 from app.modules.auth.security import get_current_user
 from app.modules.fridge.schemas import FridgeBatchDeleteIn, FridgeBatchIn, FridgeItemIn
 from app.modules.fridge.service import FridgeService
+from app.modules.kitchen.service import KitchenService
 
 router = APIRouter(tags=["冰箱"])
 
@@ -46,6 +51,7 @@ def fridge_add_batch(
     payload: FridgeBatchIn,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 前端展示拍照草稿并让用户确认后，才调此接口真正落库
     with session_scope() as session:
         data = FridgeService(session).add_batch(payload.items, user_id=user.id)
     return success(data)
@@ -67,6 +73,7 @@ def fridge_recognize(
     image: UploadFile = File(...),
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 视觉识别按 vision 维度限流；校验图片格式与大小，只返回草稿不写库
     enforce_llm_rate_limit(user.id, "vision")
     image_bytes, _ = read_validated_image(image)
     with session_scope() as session:
@@ -96,7 +103,8 @@ def fridge_delete(
 
 @router.post("/api/fridge/clear-stock-recipes", summary="生成临期清库存菜谱")
 def fridge_clear_stock(user: UserRow = Depends(get_current_user)) -> dict[str, Any]:
+    # 清库存菜谱走 KitchenService，按 recipes 维度限流
     enforce_llm_rate_limit(user.id, "recipes")
     with session_scope() as session:
-        data = FridgeService(session).clear_stock_recipes(user_id=user.id)
+        data = KitchenService(session).clear_stock_recipes(user_id=user.id)
     return success(data)

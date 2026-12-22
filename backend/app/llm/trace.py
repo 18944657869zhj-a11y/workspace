@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from typing import Any
 
@@ -37,12 +39,14 @@ def _handler() -> Any | None:
 
 def trace_config(run_name: str, **metadata: Any) -> dict[str, Any]:
     """Runnable 的 config 片段；没启用时是空 dict，直接展开也不影响调用。"""
+    # 未启用 Langfuse 时返回空 dict，调用方 config=trace_config(...) 无需分支判断
     handler = _handler()
     if handler is None:
         return {}
     config: dict[str, Any] = {"callbacks": [handler], "run_name": run_name}
     if metadata:
         config["metadata"] = metadata
+        config["tags"] = [f"{k}:{v}" for k, v in metadata.items() if v not in (None, "")]
     return config
 
 
@@ -53,3 +57,46 @@ def flush() -> None:
     from langfuse import get_client
 
     get_client().flush()
+
+
+@contextmanager
+def observe_span(
+    name: str,
+    *,
+    as_type: str = "span",
+    input: Any = None,
+    metadata: dict[str, Any] | None = None,
+    model: str | None = None,
+) -> Iterator[Any]:
+    """手工 span：挂到当前 LangChain/LangGraph trace 下。没配 Langfuse 时直接空跑。"""
+    if _handler() is None:
+        yield None
+        return
+    try:
+        from langfuse import get_client
+
+        kwargs: dict[str, Any] = {
+            "name": name,
+            "as_type": as_type,
+            "input": input,
+            "metadata": metadata,
+        }
+        if model:
+            kwargs["model"] = model
+        span_cm = get_client().start_as_current_observation(**kwargs)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Langfuse span 创建失败，本次不记录 %s：%s", name, exc)
+        yield None
+        return
+    with span_cm as span:
+        yield span
+
+
+def set_span_output(span: Any, output: Any) -> None:
+    """给手工 span 写输出；观测失败不影响主流程。"""
+    if span is None:
+        return
+    try:
+        span.update(output=output)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Langfuse span 更新失败：%s", exc)

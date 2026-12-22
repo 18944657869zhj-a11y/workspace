@@ -16,10 +16,6 @@ const variety = computed(() => s.value.ingredient_variety || { current: 0, targe
 
 const balancePct = computed(() => (s.value.balance_score ?? 0) * 10 + '%')
 const happyPct = computed(() => (s.value.happiness_index ?? 0) * 10 + '%')
-const varietyRing = computed(() => {
-  const pct = variety.value.target ? variety.value.current / variety.value.target : 0
-  return `conic-gradient(var(--brand) ${pct * 360}deg, #eee 0deg)`
-})
 
 const catCount = computed(() => {
   const c = { 谷薯: 0, 蔬果: 0, 肉蛋: 0, 其他: 0 }
@@ -29,18 +25,32 @@ const catCount = computed(() => {
   return c
 })
 const goalRows = [
-  { cat: '谷薯', name: '🌾 谷薯' },
-  { cat: '蔬果', name: '🥬 蔬果' },
-  { cat: '肉蛋', name: '🥩 肉蛋' },
-  { cat: '其他', name: '🥛 其他' },
+  { cat: '谷薯', name: '🌾 谷薯', color: 'var(--g-staple)' },
+  { cat: '蔬果', name: '🥬 蔬果', color: 'var(--g-vege)' },
+  { cat: '肉蛋', name: '🥩 肉蛋', color: 'var(--g-meat)' },
+  { cat: '其他', name: '🥛 其他', color: 'var(--g-other)' },
 ]
+const catPct = (cat) => {
+  const target = CAT_TARGET[cat] || 1
+  return Math.min(100, Math.round((catCount.value[cat] / target) * 100))
+}
+// 四层圆环：外→内对应谷薯 / 蔬果 / 肉蛋 / 其他
+const RING_R = [52, 42, 32, 22]
+const rings = computed(() =>
+  goalRows.map((r, i) => {
+    const radius = RING_R[i]
+    const circ = 2 * Math.PI * radius
+    return { ...r, radius, circ, dash: `${(catPct(r.cat) / 100) * circ} ${circ}` }
+  })
+)
 // 营养明细：指标口径与档案页、周记共用 NUTRIENT_ROWS
 const nRows = computed(() =>
-  NUTRIENT_ROWS.map(({ key, label, unit }) => ({
-    label,
-    val: `${actual.value[key] || 0}${unit}`,
-    pct: `${achievement.value[key] || 0}%`,
-  }))
+  NUTRIENT_ROWS.map(({ key, label, unit }) => {
+    const got = actual.value[key] || 0
+    const need = s.value.target?.[key] || 0
+    const pct = Math.min(100, achievement.value[key] || 0)
+    return { key, label, got: `${got}${unit}`, need: need ? `${need}${unit}` : '', pct }
+  })
 )
 
 // 三餐 · 日记：真实记录优先（吃了什么以用户记录为准），没有记录才回落到方案里的食材
@@ -121,19 +131,36 @@ const clearMeal = () => {
     <section class="card goal-card">
       <div class="card-title">每日小目标：12种食材</div>
       <div class="goal-layout">
-        <div class="ring" :style="{ background: varietyRing }"><span>{{ variety.current }}/{{ variety.target }}</span></div>
+        <div class="rings">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle v-for="r in rings" :key="r.cat + '-bg'" cx="60" cy="60" :r="r.radius" class="ring-bg" />
+            <circle
+              v-for="r in rings"
+              :key="r.cat"
+              cx="60"
+              cy="60"
+              :r="r.radius"
+              class="ring-fg"
+              :stroke="r.color"
+              :stroke-dasharray="r.dash"
+            />
+          </svg>
+          <span>{{ variety.current }}/{{ variety.target }}</span>
+        </div>
         <div class="goal-list">
           <div class="goal-row" v-for="r in goalRows" :key="r.cat">
             <span class="g-name">{{ r.name }}</span>
-            <span class="g-count">{{ Math.min(catCount[r.cat], CAT_TARGET[r.cat]) }}/{{ CAT_TARGET[r.cat] }}</span>
+            <span class="g-bar"><i :style="{ width: catPct(r.cat) + '%', background: r.color }"></i></span>
+            <span class="g-count" :style="{ color: r.color }">{{ Math.min(catCount[r.cat], CAT_TARGET[r.cat]) }}/{{ CAT_TARGET[r.cat] }}</span>
           </div>
         </div>
-        <div class="goal-right">
-          <div class="n-mini" v-for="n in nRows" :key="n.label"><span>{{ n.label }}</span><b>{{ n.val }}</b><i>{{ n.pct }}</i></div>
-        </div>
       </div>
-      <div class="challenge-tags">
-        <span class="ch-tag">土豆</span><span class="ch-tag">鸡蛋</span>
+      <div class="n-bars">
+        <div class="n-bar" v-for="n in nRows" :key="n.key" :data-n="n.key">
+          <div class="n-bar-top"><span>{{ n.label }}</span><em>{{ n.pct }}%</em></div>
+          <div class="n-bar-val"><b>{{ n.got }}</b><i v-if="n.need">/ {{ n.need }}</i></div>
+          <div class="n-bar-track"><i :style="{ width: n.pct + '%' }"></i></div>
+        </div>
       </div>
     </section>
 
@@ -150,7 +177,7 @@ const clearMeal = () => {
             <span class="m-tag" v-for="(n, i) in m.tags" :key="i">{{ n }}</span>
             <span class="m-tag-empty" v-if="!m.tags.length">还没有记录，去「吃什么呢」生成一套方案</span>
           </div>
-          <button class="m-add" @click="openOverlay('meal')">+</button>
+          <button class="m-add" @click="openOverlay('meal', m.type)">+</button>
         </div>
       </div>
     </section>

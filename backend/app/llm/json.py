@@ -16,12 +16,19 @@ from typing import Any, TypeVar
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
-from app.llm.chat import get_chat_model, get_vision_model
+from app.llm.chat import get_chat_model, get_fast_chat_model, get_vision_model
 from app.llm.trace import trace_config
+
+# 这些轻量特征走本机 Ollama 小模型（快、省云端额度）；其余走 DashScope 主模型
+_FAST_FEATURES = frozenset({"assistant_rewrite", "assistant"})
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def _chat_for(feature: str):
+    return get_fast_chat_model() if feature in _FAST_FEATURES else get_chat_model()
 
 
 def _escape_inner_quotes(text: str) -> str:
@@ -43,6 +50,7 @@ def parse_json(text: str) -> dict[str, Any]:
     fenced = re.search(r"```(?:json)?\s*(.+?)\s*```", text, re.DOTALL)
     if fenced:
         text = fenced.group(1)
+    # 截掉前后多余说明，只保留第一个 { 到最后一个 } 之间的 JSON 主体
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1:
         raise ValueError(f"LLM 输出不是 JSON：{text[:200]}")
@@ -83,11 +91,11 @@ def invoke_structured(
     messages = [SystemMessage(system), HumanMessage(user)]
     config = trace_config("chat_structured", feature=feature)
     try:
-        bound = get_chat_model().with_structured_output(schema)
+        bound = _chat_for(feature).with_structured_output(schema)
         return _coerce_schema(schema, bound.invoke(messages, config=config))
     except Exception as exc:  # noqa: BLE001
         logger.warning("structured_output 失败，回落 parse_json：%s", exc)
-        message = get_chat_model().invoke(
+        message = _chat_for(feature).invoke(
             messages, config=trace_config("chat_json_fallback", feature=feature)
         )
         return schema.model_validate(parse_json(message.text))
@@ -104,47 +112,14 @@ async def ainvoke_structured(
     messages = [SystemMessage(system), HumanMessage(user)]
     config = trace_config("chat_structured", feature=feature)
     try:
-        bound = get_chat_model().with_structured_output(schema)
+        bound = _chat_for(feature).with_structured_output(schema)
         return _coerce_schema(schema, await bound.ainvoke(messages, config=config))
     except Exception as exc:  # noqa: BLE001
         logger.warning("structured_output 失败，回落 parse_json：%s", exc)
-        message = await get_chat_model().ainvoke(
+        message = await _chat_for(feature).ainvoke(
             messages, config=trace_config("chat_json_fallback", feature=feature)
         )
         return schema.model_validate(parse_json(message.text))
-
-
-def invoke_json(
-    system: str,
-    user: str,
-    *,
-    feature: str = "chat",
-    schema: type[BaseModel] | None = None,
-) -> dict[str, Any]:
-    """需要稳定字段时传入 schema；否则仍走纯文本 JSON 解析。"""
-    if schema is not None:
-        return invoke_structured(schema, system, user, feature=feature).model_dump()
-    messages = [SystemMessage(system), HumanMessage(user)]
-    message = get_chat_model().invoke(
-        messages, config=trace_config("chat_json", feature=feature)
-    )
-    return parse_json(message.text)
-
-
-async def ainvoke_json(
-    system: str,
-    user: str,
-    *,
-    feature: str = "chat",
-    schema: type[BaseModel] | None = None,
-) -> dict[str, Any]:
-    if schema is not None:
-        return (await ainvoke_structured(schema, system, user, feature=feature)).model_dump()
-    messages = [SystemMessage(system), HumanMessage(user)]
-    message = await get_chat_model().ainvoke(
-        messages, config=trace_config("chat_json", feature=feature)
-    )
-    return parse_json(message.text)
 
 
 def invoke_vision_json(

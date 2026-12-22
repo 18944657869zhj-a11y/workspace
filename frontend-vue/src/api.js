@@ -37,6 +37,10 @@ export const put = (path, body) =>
     body: JSON.stringify(body || {}),
   })
 
+export const get = (path) => safeJson(API_BASE + path)
+
+export const del = (path) => safeJson(API_BASE + path, { method: 'DELETE' })
+
 // 上传前客户端等比压缩图片（长边 <= 1600px），降低流量与 VLM 耗时
 export async function compressImage(file, maxSide = 1600, quality = 0.85) {
   if (!file || !file.type?.startsWith('image/')) return file
@@ -129,8 +133,26 @@ export async function generateMealPlan(planType = 'day', useFridge = true) {
   return d
 }
 
+export async function previewMealPlan(planType = 'week', useFridge = true) {
+  return post('/meal-plan/preview', { plan_type: planType, use_fridge: useFridge })
+}
+
+export async function saveMealPlan(draft) {
+  const d = await post('/meal-plan/save', draft || {})
+  if (d?.code === 0) store.mealPlan = d.data
+  return d
+}
+
 export async function replacePlanItem(itemId, reason = '换个口味') {
   return post(`/meal-plan/items/${itemId}/replace`, { reason })
+}
+
+export async function previewReplacePlanItem(itemId, reason = '换个口味') {
+  return post(`/meal-plan/items/${itemId}/preview-replace`, { reason })
+}
+
+export async function applyReplacePlanItem(itemId, draft) {
+  return post(`/meal-plan/items/${itemId}/apply-replace`, draft || {})
 }
 
 // ==================== 通用 ====================
@@ -144,7 +166,12 @@ export function localDate(date = new Date()) {
 export async function streamPost(path, body, onEvent) {
   try {
     const headers = store.token ? { Authorization: `Bearer ${store.token}` } : {}
-    const res = await fetch(`${API_BASE}${path}`, { method: 'POST', body, headers })
+    let payload = body
+    if (body && !(body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json'
+      payload = JSON.stringify(body)
+    }
+    const res = await fetch(`${API_BASE}${path}`, { method: 'POST', body: payload, headers })
     if (res.status === 401) {
       clearAuth()
       store.overlays.auth = true
@@ -162,7 +189,10 @@ export async function streamPost(path, body, onEvent) {
       while (cut >= 0) {
         const line = buffer.slice(0, cut).split('\n').find((l) => l.startsWith('data: '))
         buffer = buffer.slice(cut + 2)
-        if (line) onEvent(JSON.parse(line.slice(6)))
+        if (line) {
+          onEvent(JSON.parse(line.slice(6)))
+          await Promise.resolve()
+        }
         cut = buffer.indexOf('\n\n')
       }
     }
@@ -314,17 +344,10 @@ export function trendSvgHtml(points) {
     ${balance.map((v, i) => `<circle cx="${(i / (days - 1)) * (W - 10) + 5}" cy="${H - 10 - (v / 100) * (H - 20)}" r="3" fill="#7ed957"/>`).join('')}`
 }
 
-// ==================== 食韵周历 ====================
-export function weekDays() {
-  const today = new Date()
-  const monday = new Date(today)
-  monday.setDate(today.getDate() - today.getDay())
-  const wds = ['日', '一', '二', '三', '四', '五', '六']
-  return wds.map((wd, i) => {
-    const d = new Date(monday)
-    d.setDate(monday.getDate() + i)
-    return { wd, num: d.getDate(), selected: d.toDateString() === today.toDateString() }
-  })
+// ==================== 食韵 ====================
+export async function getShiyun(day) {
+  const q = day ? `?date=${encodeURIComponent(day)}` : ''
+  return get(`/shiyun${q}`)
 }
 
 // ==================== 营养知识问答（RAG） ====================
@@ -335,12 +358,48 @@ export async function askKnowledge(question, topK = 4) {
   return { offline: true, message: d?.message || '问答服务暂不可用' }
 }
 
-export async function askAssistant(message, intent = null) {
+export async function askAssistant(message, intent = null, sessionId = null) {
   const body = { message }
   if (intent) body.intent = intent
+  if (sessionId) body.session_id = sessionId
   const d = await post('/assistant/chat', body)
   if (d?.code === 0) return d.data
   return { offline: true, answer: d?.message || '助手暂不可用', intent: intent || 'guide', sources: [] }
+}
+
+export async function streamAssistant(message, sessionId, onEvent) {
+  const body = { message }
+  if (sessionId) body.session_id = sessionId
+  return streamPost('/assistant/chat/stream', body, onEvent)
+}
+
+export async function resumeAssistant(sessionId, decisions, onEvent) {
+  return streamPost('/assistant/chat/resume/stream', { session_id: sessionId, decisions }, onEvent)
+}
+
+export async function loadAssistantPending(sessionId) {
+  const d = await get(`/assistant/sessions/${sessionId}/pending`)
+  return d?.code === 0 ? d.data.pending : null
+}
+
+export async function listAssistantSessions() {
+  const d = await get('/assistant/sessions')
+  return d?.code === 0 ? d.data.items || [] : []
+}
+
+export async function createAssistantSession(title = '新对话') {
+  const d = await post('/assistant/sessions', { title })
+  return d?.code === 0 ? d.data : null
+}
+
+export async function loadAssistantHistory(sessionId) {
+  const d = await get(`/assistant/sessions/${sessionId}/messages`)
+  return d?.code === 0 ? d.data : null
+}
+
+export async function deleteAssistantSession(sessionId) {
+  const d = await del(`/assistant/sessions/${sessionId}`)
+  return d?.code === 0
 }
 
 // ==================== 冰箱 ====================

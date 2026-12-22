@@ -21,6 +21,7 @@ class Category(str, Enum):
 
     @property
     def label(self) -> str:
+        # 枚举值转中文展示名，供前端与营养文本使用
         return {
             Category.STAPLE: "谷薯",
             Category.VEGETABLE_FRUIT: "蔬果",
@@ -54,6 +55,7 @@ class NutritionFacts(BaseModel):
 
     def __add__(self, other: "NutritionFacts") -> "NutritionFacts":
         """逐项求和（聚合多条目）。"""
+        # extra 里可能含双方各自的微量营养素，按键合并求和
         merged_extra = dict(self.extra)
         for k, v in other.extra.items():
             merged_extra[k] = merged_extra.get(k, 0.0) + v

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import inspect
 
-from app.modules.kitchen import recipe_context as ctx
+from app.modules.kitchen import recipe_flow as recipe
 from app.modules.nutrition.service import NutritionService
 
 
 def test_context_helpers_require_user_id() -> None:
-    params = inspect.signature(ctx.recent_item_names).parameters
+    params = inspect.signature(recipe.recent_item_names).parameters
     assert "user_id" in params
     assert "session" in params
 
-    build_params = inspect.signature(ctx.build_recipe_context).parameters
+    build_params = inspect.signature(recipe.build_recipe_context).parameters
     assert "user_id" in build_params
     assert "session" in build_params
 

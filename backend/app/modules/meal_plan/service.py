@@ -1,4 +1,9 @@
-"""个性化膳食方案服务：档案目标 + 硬约束（过敏/忌口）+ 按天并行编排 + 校验 + 单餐替换。"""
+"""个性化膳食方案服务：档案目标 + 硬约束（过敏/忌口）+ 按天并行编排 + 校验 + 单餐替换。
+
+generate 直接落库，preview_generate 只产草稿不写库；save_plan 与 apply_replace 在真正
+写库前都会按当前档案再次校验过敏原和忌口，防止模型或旧草稿绕过约束。
+单日生成失败时回落到规则兜底食谱 _fallback_day，保证主链路可用。
+"""
 
 from __future__ import annotations
 
@@ -14,7 +19,7 @@ from app.common.exceptions import AppException
 from app.domain.nutrition import GUIDE
 from app.infra.tables import MealPlan as MealPlanRow
 from app.infra.tables import MealPlanItem as MealPlanItemRow
-from app.llm.json import ainvoke_json, invoke_json
+from app.llm.json import ainvoke_structured, invoke_structured
 from app.modules.fridge.service import FridgeService
 from app.modules.meal_plan.schemas import PlanDayOut, PlanReplaceOut
 from app.modules.profile.service import ProfileService
@@ -23,6 +28,7 @@ from app.modules.profile.service import ProfileService
 def _fallback_day(day_index: int, target: dict[str, Any], avoid_set: set[str]) -> list[dict[str, Any]]:
     """LLM 不可用时的规则兜底食谱，确保主链路可用。"""
     cal = float(target.get("calories", 1800))
+    # 三餐热量按 30% / 40% / 30% 分配，奇偶日切换菜品避免连续重复
     candidates = [
         ("breakfast", "全麦吐司配水煮蛋与无糖豆浆", ["全麦面包", "鸡蛋", "豆浆", "圣女果"], 0.30, "少油高蛋白开启上午"),
         ("lunch", "清蒸鸡胸配杂粮饭与蒜蓉西兰花", ["鸡胸肉", "糙米", "西兰花", "胡萝卜"], 0.40, "主食粗细搭配，蔬菜先吃"),
@@ -34,8 +40,10 @@ def _fallback_day(day_index: int, target: dict[str, Any], avoid_set: set[str]) -
 
     meals: list[dict[str, Any]] = []
     for m_type, dish, ings, ratio, tip in candidates:
+        # 逐项剔除命中忌口的食材，全部被剔除时给通用安全食材
         safe_ings = [i for i in ings if not any(av in i for av in avoid_set)]
         m_cal = round(cal * ratio)
+        # 宏量营养素按 20% 蛋白 / 25% 脂肪 / 55% 碳水折算克数
         meals.append({
             "day_index": day_index,
             "meal_type": m_type,
@@ -58,6 +66,7 @@ async def _generate_single_day(
     fridge_names: list[str],
     goal: str,
 ) -> list[dict[str, Any]]:
+    """生成某一天的三餐，任何异常或忌口泄漏都回落 _fallback_day。"""
     avoid_set = {x.strip() for x in hard_constraints if x.strip()}
     system = (
         "你是专业临床营养师。" + GUIDE
@@ -73,34 +82,35 @@ async def _generate_single_day(
         "请确保三餐食材多样，不与常见菜重复。"
     )
     try:
-        parsed = await ainvoke_json(
-            system, user_msg, feature="meal_plan_day", schema=PlanDayOut
+        parsed = await ainvoke_structured(
+            PlanDayOut, system, user_msg, feature="meal_plan_day"
         )
-        raw_meals = parsed.get("meals") or []
         valid_meals: list[dict[str, Any]] = []
-        for m in raw_meals:
-            ings = [str(i).strip() for i in (m.get("ingredients") or []) if str(i).strip()]
-            dish = str(m.get("dish_name") or "").strip()
+        for m in parsed.meals:
+            ings = [str(i).strip() for i in (m.ingredients or []) if str(i).strip()]
+            dish = str(m.dish_name or "").strip()
             # 硬约束二次校验：若模型仍误入禁忌食材，丢弃并走兜底
             if any(av in dish or any(av in ing for ing in ings) for av in avoid_set):
                 return _fallback_day(day_index, target, avoid_set)
             valid_meals.append({
                 "day_index": day_index,
-                "meal_type": str(m.get("meal_type") or "lunch"),
+                "meal_type": str(m.meal_type or "lunch"),
                 "dish_name": dish or "均衡家常套餐",
                 "ingredients": ings,
-                "calories": float(m.get("calories") or round(target["calories"] * 0.33)),
-                "protein_g": float(m.get("protein_g") or 20),
-                "fat_g": float(m.get("fat_g") or 15),
-                "carbs_g": float(m.get("carbs_g") or 50),
-                "tip": str(m.get("tip") or ""),
+                "calories": float(m.calories or round(target["calories"] * 0.33)),
+                "protein_g": float(m.protein_g or 20),
+                "fat_g": float(m.fat_g or 15),
+                "carbs_g": float(m.carbs_g or 50),
+                "tip": str(m.tip or ""),
             })
+        # 不足三餐视为生成不完整，整日回落兜底
         return valid_meals if len(valid_meals) >= 3 else _fallback_day(day_index, target, avoid_set)
     except Exception:  # noqa: BLE001
         return _fallback_day(day_index, target, avoid_set)
 
 
 def _serialize_plan(plan: MealPlanRow) -> dict[str, Any]:
+    # 按天与 id 排序后分组，跳过软删条目；variety_count 统计去重食材种类
     days_map: dict[int, list[dict[str, Any]]] = {}
     all_ingredients: set[str] = set()
     for it in sorted(plan.items, key=lambda x: (x.day_index, x.id)):
@@ -137,12 +147,15 @@ class MealPlanService:
         self.session = session
 
     async def generate(self, user_id: int, plan_type: str = "day", use_fridge: bool = True) -> dict[str, Any]:
+        """直接生成并保存方案（HTTP 接口使用）；助手侧走 preview_generate。"""
         prof = ProfileService(self.session).get_profile(user_id)
         target = prof["daily_targets"]
+        # 过敏原 + 忌口合并为硬约束，冰箱食材只作优先利用的软提示
         hard_constraints = [*prof["allergens"], *prof["avoid_foods"]]
         fridge_names = FridgeService(self.session).names(user_id=user_id) if use_fridge else []
 
         num_days = 7 if plan_type == "week" else 1
+        # 各天之间无依赖，用 asyncio.gather 并行生成缩短等待
         day_results = await asyncio.gather(
             *[
                 _generate_single_day(
@@ -152,31 +165,101 @@ class MealPlanService:
             ]
         )
 
+        draft = {
+            "plan_type": plan_type,
+            "start_date": date.today().isoformat(),
+            "goal": prof["goal"],
+            "target": target,
+            "summary_text": (
+                f"基于您的档案目标（{prof['goal']} · 每日 {target['calories']} kcal）"
+                f"生成的{'一周' if plan_type == 'week' else '今日'}膳食方案。"
+            ),
+            "days": [
+                {"day_index": meals[0]["day_index"] if meals else idx, "meals": meals}
+                for idx, meals in enumerate(day_results, start=1)
+            ],
+        }
+        draft["variety_count"] = len({
+            ing for day in draft["days"] for meal in day["meals"] for ing in meal.get("ingredients") or []
+        })
+        return self.save_plan(user_id, draft)
+
+    async def preview_generate(
+        self, user_id: int, plan_type: str = "day", use_fridge: bool = True
+    ) -> dict[str, Any]:
+        """只生成方案草稿，不写库。"""
+        prof = ProfileService(self.session).get_profile(user_id)
+        target = prof["daily_targets"]
+        hard_constraints = [*prof["allergens"], *prof["avoid_foods"]]
+        fridge_names = FridgeService(self.session).names(user_id=user_id) if use_fridge else []
+        num_days = 7 if plan_type == "week" else 1
+        day_results = await asyncio.gather(
+            *[
+                _generate_single_day(
+                    d, target, hard_constraints, prof["preferences"], fridge_names, prof["goal"]
+                )
+                for d in range(1, num_days + 1)
+            ]
+        )
+        days = [
+            {"day_index": meals[0]["day_index"] if meals else idx, "meals": meals}
+            for idx, meals in enumerate(day_results, start=1)
+        ]
+        return {
+            "plan_type": plan_type,
+            "start_date": date.today().isoformat(),
+            "goal": prof["goal"],
+            "target": target,
+            "summary_text": (
+                f"基于您的档案目标（{prof['goal']} · 每日 {target['calories']} kcal）"
+                f"生成的{'一周' if plan_type == 'week' else '今日'}膳食方案。"
+            ),
+            "variety_count": len({
+                ing for day in days for meal in day["meals"] for ing in meal.get("ingredients") or []
+            }),
+            "days": days,
+            # draft 标记供前端与确认卡识别这是未落库的预览
+            "draft": True,
+        }
+
+    def save_plan(self, user_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        """确认后落库；保存前再按当前档案做过敏原/忌口校验。"""
+        prof = ProfileService(self.session).get_profile(user_id)
+        hard = [x.strip() for x in [*prof["allergens"], *prof["avoid_foods"]] if str(x).strip()]
+        days = draft.get("days") or []
+        if not days:
+            raise AppException("方案草稿为空，无法保存", code=40000, status_code=400)
+        # 落库前最后一道硬约束校验：菜名与食材拼串逐一检查
+        for day in days:
+            for meal in day.get("meals") or []:
+                blob = f"{meal.get('dish_name') or ''} {' '.join(meal.get('ingredients') or [])}"
+                if any(token in blob for token in hard):
+                    raise AppException("方案含过敏原或忌口，已拒绝保存", code=40000, status_code=400)
         plan = MealPlanRow(
             user_id=user_id,
-            plan_type=plan_type,
-            start_date=date.today(),
-            goal=prof["goal"],
-            target_json=json.dumps(target, ensure_ascii=False),
-            summary_text=f"基于您的档案目标（{prof['goal']} · 每日 {target['calories']} kcal）生成的{'一周' if plan_type == 'week' else '今日'}膳食方案。",
+            plan_type=str(draft.get("plan_type") or "day"),
+            start_date=date.fromisoformat(str(draft.get("start_date") or date.today().isoformat())),
+            goal=str(draft.get("goal") or prof["goal"]),
+            target_json=json.dumps(draft.get("target") or prof["daily_targets"], ensure_ascii=False),
+            summary_text=str(draft.get("summary_text") or ""),
         )
         self.session.add(plan)
         self.session.flush()
-
-        for meals in day_results:
-            for m in meals:
+        # 一天三餐逐条落 MealPlanItemRow，day_index 缺省取所在天的下标
+        for day in days:
+            for m in day.get("meals") or []:
                 self.session.add(
                     MealPlanItemRow(
                         plan_id=plan.id,
-                        day_index=m["day_index"],
-                        meal_type=m["meal_type"],
-                        dish_name=m["dish_name"],
-                        ingredients_json=json.dumps(m["ingredients"], ensure_ascii=False),
-                        calories=m["calories"],
-                        protein_g=m["protein_g"],
-                        fat_g=m["fat_g"],
-                        carbs_g=m["carbs_g"],
-                        tip=m["tip"],
+                        day_index=int(m.get("day_index") or day.get("day_index") or 1),
+                        meal_type=str(m.get("meal_type") or "lunch"),
+                        dish_name=str(m.get("dish_name") or "均衡家常套餐"),
+                        ingredients_json=json.dumps(m.get("ingredients") or [], ensure_ascii=False),
+                        calories=float(m.get("calories") or 0),
+                        protein_g=float(m.get("protein_g") or 0),
+                        fat_g=float(m.get("fat_g") or 0),
+                        carbs_g=float(m.get("carbs_g") or 0),
+                        tip=str(m.get("tip") or ""),
                     )
                 )
         self.session.flush()
@@ -184,6 +267,7 @@ class MealPlanService:
         return _serialize_plan(plan)
 
     def get_latest(self, user_id: int) -> dict[str, Any] | None:
+        # 取当前用户最近保存的一份方案，按主键倒序
         plan = self.session.scalar(
             select(MealPlanRow)
             .where(MealPlanRow.user_id == user_id, MealPlanRow.is_deleted.is_(False))
@@ -191,36 +275,91 @@ class MealPlanService:
         )
         return _serialize_plan(plan) if plan else None
 
-    def replace_item(self, user_id: int, item_id: int, reason: str = "换个口味") -> dict[str, Any]:
+    def _owned_item(self, user_id: int, item_id: int) -> tuple[MealPlanItemRow, MealPlanRow]:
+        # 先按 item_id 找到餐次，再沿 plan_id 回查方案校验归属，防止越权改他人餐次
         item = self.session.get(MealPlanItemRow, item_id)
         if item is None or item.is_deleted:
             raise AppException("方案餐次不存在", code=40400, status_code=404)
         plan = self.session.get(MealPlanRow, item.plan_id)
         if plan is None or plan.user_id != user_id:
             raise AppException("无权修改该方案", code=40300, status_code=403)
+        return item, plan
 
+    def preview_replace(self, user_id: int, item_id: int, reason: str = "换个口味") -> dict[str, Any]:
+        """只生成替换草稿，不改原餐次。"""
+        item, _plan = self._owned_item(user_id, item_id)
         prof = ProfileService(self.session).get_profile(user_id)
         hard_constraints = [*prof["allergens"], *prof["avoid_foods"]]
+        # 以原餐次为基底，只覆盖替换后的字段
+        draft = {
+            "id": item.id,
+            "day_index": item.day_index,
+            "meal_type": item.meal_type,
+            "dish_name": item.dish_name,
+            "ingredients": json.loads(item.ingredients_json or "[]"),
+            "calories": item.calories,
+            "protein_g": item.protein_g,
+            "fat_g": item.fat_g,
+            "carbs_g": item.carbs_g,
+            "tip": item.tip,
+        }
         try:
-            rep = invoke_json(
+            rep = invoke_structured(
+                PlanReplaceOut,
                 "你是营养师，按热量预算和忌口替换一道新菜。",
                 f"原菜品：{item.dish_name}（{item.meal_type}，目标热量约 {item.calories:.0f} kcal）。"
                 f"替换原因：{reason}。严禁包含：{hard_constraints or '无'}。",
                 feature="meal_plan_replace",
-                schema=PlanReplaceOut,
             )
-            item.dish_name = str(rep.get("dish_name") or f"轻食替代餐（{item.meal_type}）")
-            item.ingredients_json = json.dumps(rep.get("ingredients") or ["时令蔬菜", "优质蛋白"], ensure_ascii=False)
-            item.calories = float(rep.get("calories") or item.calories)
-            item.protein_g = float(rep.get("protein_g") or item.protein_g)
-            item.fat_g = float(rep.get("fat_g") or item.fat_g)
-            item.carbs_g = float(rep.get("carbs_g") or item.carbs_g)
-            item.tip = str(rep.get("tip") or "已按同热量预算替换")
+            draft.update({
+                "dish_name": str(rep.dish_name or f"轻食替代餐（{item.meal_type}）"),
+                "ingredients": list(rep.ingredients or ["时令蔬菜", "优质蛋白"]),
+                "calories": float(rep.calories or item.calories),
+                "protein_g": float(rep.protein_g or item.protein_g),
+                "fat_g": float(rep.fat_g or item.fat_g),
+                "carbs_g": float(rep.carbs_g or item.carbs_g),
+                "tip": str(rep.tip or "已按同热量预算替换"),
+            })
         except Exception:  # noqa: BLE001
-            item.dish_name = f"清蒸鱼配时蔬（替代{item.dish_name}）"
-            item.ingredients_json = json.dumps(["鲈鱼", "西兰花", "糙米"], ensure_ascii=False)
-            item.tip = "已按相近热量为您替换为高蛋白清淡餐"
+            # 模型不可用时给固定清淡替代表，保证预览仍可展示
+            draft.update({
+                "dish_name": f"清蒸鱼配时蔬（替代{item.dish_name}）",
+                "ingredients": ["鲈鱼", "西兰花", "糙米"],
+                "tip": "已按相近热量为您替换为高蛋白清淡餐",
+            })
+        # 模型替换结果若仍触碰忌口，再强制收敛到不含过敏原的安全搭配
+        blob = f"{draft['dish_name']} {' '.join(draft['ingredients'])}"
+        if any(str(token).strip() and str(token).strip() in blob for token in hard_constraints):
+            draft.update({
+                "dish_name": f"清蒸时蔬（替代{item.dish_name}）",
+                "ingredients": ["西兰花", "糙米", "豆腐"],
+                "tip": "已避开过敏原和忌口",
+            })
+        draft["draft"] = True
+        # before 供确认卡展示改前菜名与食材
+        draft["before"] = {
+            "dish_name": item.dish_name,
+            "ingredients": json.loads(item.ingredients_json or "[]"),
+        }
+        return draft
 
+    def apply_replace(self, user_id: int, item_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        """确认后覆盖某一餐；写库前再次校验过敏原与忌口。"""
+        item, _plan = self._owned_item(user_id, item_id)
+        prof = ProfileService(self.session).get_profile(user_id)
+        hard = [x.strip() for x in [*prof["allergens"], *prof["avoid_foods"]] if str(x).strip()]
+        dish = str(draft.get("dish_name") or "").strip()
+        ingredients = [str(i).strip() for i in (draft.get("ingredients") or []) if str(i).strip()]
+        blob = f"{dish} {' '.join(ingredients)}"
+        if not dish or any(token in blob for token in hard):
+            raise AppException("替换结果含过敏原或忌口，已拒绝保存", code=40000, status_code=400)
+        item.dish_name = dish
+        item.ingredients_json = json.dumps(ingredients, ensure_ascii=False)
+        item.calories = float(draft.get("calories") or item.calories)
+        item.protein_g = float(draft.get("protein_g") or item.protein_g)
+        item.fat_g = float(draft.get("fat_g") or item.fat_g)
+        item.carbs_g = float(draft.get("carbs_g") or item.carbs_g)
+        item.tip = str(draft.get("tip") or item.tip or "")
         self.session.flush()
         return {
             "id": item.id,
@@ -234,3 +373,7 @@ class MealPlanService:
             "carbs_g": item.carbs_g,
             "tip": item.tip,
         }
+
+    def replace_item(self, user_id: int, item_id: int, reason: str = "换个口味") -> dict[str, Any]:
+        # 直接替换入口：预览后立即应用，不经确认卡
+        return self.apply_replace(user_id, item_id, self.preview_replace(user_id, item_id, reason))

@@ -1,4 +1,7 @@
-"""记餐业务：负责领域规则、历史查询、一键复刻与用户数据隔离。"""
+"""记餐业务：负责领域规则、历史查询、一键复刻与用户数据隔离。
+
+所有读写都把 user_id 透传给 MealRepository；序列化与复刻都会跳过软删的餐食明细。
+"""
 
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ from app.modules.meals.schemas import MealCreate
 
 
 def _serialize_meal(meal: Any) -> dict[str, Any]:
+    # 输出时过滤 is_deleted 明细，保证删除的单品不会出现在营养统计里
     return {
         "meal_id": meal.id,
         "meal_date": meal.meal_date.isoformat(),
@@ -40,6 +44,7 @@ class MealService:
         self.repo = MealRepository(session)
 
     def create(self, payload: MealCreate, user_id: int | None = None) -> int:
+        # meal_date 以 ISO 字符串传入，落库前转成 date 对象
         return self.repo.create(
             meal_date=date.fromisoformat(payload.meal_date),
             meal_type=payload.meal_type,
@@ -53,6 +58,7 @@ class MealService:
 
     def history(self, days: int = 7, user_id: int | None = None) -> list[dict[str, Any]]:
         end = date.today()
+        # days 夹到 1~90，起止都含，故起点为 end - (days - 1)
         start = end - timedelta(days=max(1, min(days, 90)) - 1)
         return [_serialize_meal(m) for m in self.repo.list_range(start, end, user_id=user_id)]
 
@@ -62,9 +68,11 @@ class MealService:
         user_id: int,
         target_meal_type: str | None = None,
     ) -> int:
+        """把某一餐的明细复制到今天，source 标记为 clone。"""
         src = self.repo.get_by_id(meal_id, user_id=user_id)
         if src is None:
             raise AppException("要复刻的餐食记录不存在", code=40400, status_code=404)
+        # 只复制未删除的明细，不复用原 meal_date 与原 source
         items = [
             {
                 "name": it.name,

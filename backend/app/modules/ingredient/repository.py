@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.domain.models import Category, Ingredient, NutritionFacts
 
+# 数据库不可用或表为空时的兜底食材库路径（相对本文件向上三层到后端根目录）
 _DEFAULT_DATA_PATH = Path(__file__).resolve().parents[3] / "data" / "ingredients" / "common_ingredients.json"
 
 
@@ -21,6 +22,7 @@ class IngredientRepository:
 
     def __init__(self, ingredients: list[Ingredient]):
         self._ingredients: list[Ingredient] = ingredients
+        # 按 id 建索引，供按主键 O(1) 查找
         self._by_id: dict[int, Ingredient] = {i.id: i for i in ingredients}
 
     @classmethod

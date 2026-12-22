@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 class ManualFoodItem(BaseModel):
     """一条手填食物。"""
 
+    # weight_g 为总分量；ingredients 提供时按分隔符拆开并均摊克重
     name: str = Field(min_length=1, max_length=50, description="食品名称")
     weight_g: float = Field(gt=0, le=5000, description="总分量（可食部克重）")
     quantity: str = Field(default="", max_length=20, description="数量描述，如「2」")

@@ -11,7 +11,7 @@ import argparse
 import json
 from pathlib import Path
 
-from app.ai.assistant.intent import resolve_intent
+from app.agents.intent import resolve_intent
 
 DATA = Path(__file__).resolve().parent / "datasets"
 
@@ -80,7 +80,8 @@ def main() -> int:
     if not args.intent_only:
         results.append(eval_knowledge())
     print(json.dumps(results, ensure_ascii=False, indent=2))
-    return 0 if all(r["score"] >= 0.5 for r in results) else 1
+    threshold = 0.8 if args.intent_only else 0.5
+    return 0 if all(r["score"] >= threshold for r in results) else 1
 
 
 if __name__ == "__main__":

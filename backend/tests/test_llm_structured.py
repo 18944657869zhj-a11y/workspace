@@ -39,3 +39,19 @@ def test_ainvoke_structured_falls_back_to_parse_json() -> None:
     out = asyncio.run(_run())
     assert out.name == "菠菜"
     chat.with_structured_output.assert_called_once_with(_Demo)
+
+
+def test_fast_feature_uses_fast_chat_model() -> None:
+    fast = MagicMock()
+    slow = MagicMock()
+    fast.with_structured_output.side_effect = RuntimeError("no schema")
+    fast.invoke.return_value = SimpleNamespace(text='{"name": "快"}')
+    slow.with_structured_output.side_effect = RuntimeError("no schema")
+    slow.invoke.return_value = SimpleNamespace(text='{"name": "慢"}')
+
+    with (
+        patch("app.llm.json.get_fast_chat_model", return_value=fast),
+        patch("app.llm.json.get_chat_model", return_value=slow),
+    ):
+        assert invoke_structured(_Demo, "sys", "user", feature="assistant_rewrite").name == "快"
+        assert invoke_structured(_Demo, "sys", "user", feature="knowledge").name == "慢"

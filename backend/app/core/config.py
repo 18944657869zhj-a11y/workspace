@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     chat_model: str = "qwen4-35b-a3b"
     # 图片任务（拍照识别、配料表、外卖单）才用多模态
     vision_model: str = "qwen3.8-omni-flash-realtime"
+    # 重写、路由回落、记忆、摘要走本机 Ollama 小模型
+    fast_chat_model: str = "qwen2.5:1.5b"
 
     # 应用
     app_name: str = "膳识家复刻"
@@ -70,4 +72,5 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    # 进程内只解析一次 .env 与环境变量，后续直接复用同一份 Settings
     return Settings()

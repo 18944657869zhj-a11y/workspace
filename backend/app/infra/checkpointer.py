@@ -41,6 +41,7 @@ async def _align_json_collation(pool: aiomysql.Pool) -> None:
                 (table,),
             )
             current = await cur.fetchone()
+            # 仅当表排序规则与 JSON 函数返回值不一致时才执行 ALTER，避免每次启动改表
             if current and current[0] != target:
                 await cur.execute(
                     f"ALTER TABLE {table} CONVERT TO CHARACTER SET utf8mb4 COLLATE {target}"

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { store, closeOverlay, NUTRIENT_ROWS } from '../../store'
-import { loadProfile, saveProfile } from '../../api'
+import { loadHome, loadProfile, saveProfile } from '../../api'
 import { toast } from '../../ui'
 
 const form = reactive({
@@ -42,7 +42,8 @@ watch(
   () => store.overlays.profileEdit,
   async (open) => {
     if (open) {
-      if (!store.profile) await loadProfile()
+      // 档案和首页目标都以服务端为准，打开时重拉，避免沿用启动时的旧缓存
+      await Promise.all([loadProfile(), loadHome()])
       syncFromStore()
     }
   }

@@ -1,4 +1,7 @@
-"""厨房助手请求体与 LLM 结构化输出。"""
+"""厨房助手请求体与 LLM 结构化输出。
+
+保留 Field(description=...) 原文不动；这里补各模型的用途与字段角色说明。
+"""
 
 from __future__ import annotations
 
@@ -16,6 +19,8 @@ class RecipeReplaceIn(BaseModel):
 
 
 class DishReplaceOut(BaseModel):
+    """换一换的结构化返回结果，供 invoke_structured 约束模型输出。"""
+
     name: str = ""
     ingredients: list[str] = Field(default_factory=list)
     amount: str = ""
@@ -26,12 +31,16 @@ class DishReplaceOut(BaseModel):
 
 
 class CookingStepOut(BaseModel):
+    """烹饪流程中单个步骤：文本、预计分钟数与小贴士。"""
+
     text: str = ""
     minutes: int = 0
     tip: str = ""
 
 
 class CookingStepsOut(BaseModel):
+    """分步烹饪流程的整体结构化输出。"""
+
     dish: str = ""
     prep: list[str] = Field(default_factory=list)
     steps: list[CookingStepOut] = Field(default_factory=list)

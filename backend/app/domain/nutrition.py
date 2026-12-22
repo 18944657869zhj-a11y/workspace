@@ -9,6 +9,7 @@ from typing import Any
 
 from app.domain.models import Ingredient, NutritionFacts
 
+# 通用膳食指南约束，注入各类菜谱/建议提示词作为背景
 GUIDE = (
     "依据《中国居民膳食指南（2022）》："
     "每日 12 种以上食材，谷薯/蔬果/肉蛋/奶豆均衡，控油控盐控糖。"
@@ -50,6 +51,7 @@ def balance_score(facts: NutritionFacts) -> float:
     energy = protein + fat + carbs
     if energy <= 0:
         return 0.0
+    # deviation 为三项供能比偏差之和的一半（0~1），映射到 0~10 分
     deviation = (
         abs(protein / energy - 0.15) + abs(fat / energy - 0.30) + abs(carbs / energy - 0.55)
     ) / 2

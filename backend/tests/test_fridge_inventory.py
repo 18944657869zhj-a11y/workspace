@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from app.modules.fridge.schemas import FridgeItemIn
 from app.modules.fridge.service import FridgeService
+from app.modules.kitchen.service import KitchenService
 
 
 def make_service(repo: Mock) -> FridgeService:
@@ -30,7 +31,7 @@ def test_names_only_returns_ingredients() -> None:
     assert make_service(repo).names(user_id=1) == ["番茄"]
 
 
-@patch("app.ai.fridge.recognize.invoke_vision_json")
+@patch("app.modules.fridge.vision.invoke_vision_json")
 def test_recognize_returns_editable_draft_without_persisting(mock_vision: Mock) -> None:
     mock_vision.return_value = {
         "items": [
@@ -84,3 +85,28 @@ def test_batch_add_update_and_delete() -> None:
     assert updated is True
     assert deleted == 2
     repo.soft_delete_many.assert_called_once_with([11, 12], user_id=3)
+
+
+def test_clear_stock_lives_on_kitchen_not_fridge() -> None:
+    """清库存编排归属 kitchen；fridge 不再提供该方法。"""
+    assert not hasattr(FridgeService, "clear_stock_recipes")
+    assert hasattr(KitchenService, "clear_stock_recipes")
+
+
+@patch("app.modules.kitchen.service.suggest_recipes_sync")
+@patch("app.modules.kitchen.service.build_recipe_context")
+@patch("app.modules.kitchen.service.FridgeService")
+def test_clear_stock_recipes_empty_when_no_urgent(
+    mock_fridge_cls: Mock, mock_ctx: Mock, mock_suggest: Mock
+) -> None:
+    mock_fridge_cls.return_value.list_with_expiry.return_value = {
+        "items": [
+            {"name": "番茄", "item_type": "ingredient", "state": "fresh"},
+            {"name": "隔夜饭", "item_type": "leftover", "state": "expiring"},
+        ]
+    }
+    data = KitchenService(Mock()).clear_stock_recipes(user_id=1)
+
+    assert data["source"] == "empty"
+    mock_ctx.assert_not_called()
+    mock_suggest.assert_not_called()

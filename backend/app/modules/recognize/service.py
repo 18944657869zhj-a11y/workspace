@@ -1,8 +1,12 @@
-"""识图用例入口：router 只调这里，再进 ai/recognize。"""
+"""识图用例入口：router 只调这里，再进 ai/recognize。
+
+负责为两个入口注入进程内共享的食材库单例（get_default_repo），
+让上层无需关心 repo 的来源与回落策略。
+"""
 
 from __future__ import annotations
 
-from app.ai.recognize import RecognizeResult, analyze_manual, recognize_image
+from app.modules.recognize import RecognizeResult, analyze_manual, recognize_image
 from app.modules.ingredient.repository import get_default_repo
 from app.modules.recognize.schemas import ManualFoodItem
 
@@ -16,6 +20,7 @@ class RecognizeService:
         meal_type: str = "lunch",
         people_count: int = 1,
     ) -> RecognizeResult:
+        # 注入内存食材库，供识别后匹配与营养换算
         return recognize_image(
             image_bytes,
             mime_type=mime_type,

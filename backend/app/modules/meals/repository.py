@@ -1,4 +1,7 @@
-"""记餐数据访问：只碰 session，不含业务判断。"""
+"""记餐数据访问：只碰 session，不含业务判断。
+
+所有查询在 user_id 非 None 时附加归属条件；删除走 is_deleted + deleted_at 软删。
+"""
 
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ class MealRepository:
         user_id: int | None = None,
     ) -> int:
         """写入一餐及其明细，返回新餐次 id。"""
+        # 通过 ORM 关系一次性级联写入 MealItemRow，flush 后拿到自增 id
         meal = MealRow(
             user_id=user_id,
             meal_date=meal_date,
@@ -58,6 +62,7 @@ class MealRepository:
         )
         if user_id is not None:
             stmt = stmt.where(MealRow.user_id == user_id)
+        # 历史列表按日期倒序、同日按 id 倒序，最新的排前
         return list(self.session.scalars(stmt.order_by(MealRow.meal_date.desc(), MealRow.id.desc())).all())
 
     def list_items_by_date(self, day: date, user_id: int | None = None) -> list[MealItemRow]:

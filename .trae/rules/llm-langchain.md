@@ -9,7 +9,7 @@
 - 纯文本功能不要用多模态模型；只有图片相关（识别、配料表、外卖单）才走 `get_vision_model()`。
 - 通用调用用 `app/llm/json.py`：`invoke_json`（结构化）、`stream_text`（文本流）、`invoke_vision_json`（图片）。
 - 多步骤流程用 LangGraph 放 `app/graphs/`：节点负责一次真实动作，节点间的同步 IO（DB / Milvus）用 `asyncio.to_thread` 包一层。
-- 流式统一用 LangChain 的 `stream()` / `astream()`；SSE 端点用 `app/common/sse.py` 的 `sse_async`（异步生成器）或 `sse`（同步生成器）。
+- 流式统一用 LangChain 的 `stream()` / `astream()`；SSE 端点用 FastAPI 官方 `EventSourceResponse` + `ServerSentEvent`，事件字典仍由 `app/common/sse.py` 构造。
 
 ## 判断标准
 新增模型调用前先问：`app/llm/`、`app/graphs/` 里是否已有等价能力？有就复用，没有才新增，且新增的必须走上面两条路径。

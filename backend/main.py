@@ -12,11 +12,13 @@ from socket import create_connection
 from typing import Any
 from urllib.parse import urlparse
 
+from app.agents.intent_bert import warmup_bert
+from app.llm.chat import warmup_fast_chat_model
+from app.rag.vector_store import warmup_embeddings
 from app.common.exceptions import AppException
 from app.common.response import failure
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
-from app.ai.recipe import init_recipe_graph
 from app.infra.cache import redis_ready
 from app.infra.checkpointer import checkpointer_lifespan
 from app.infra.db import init_db, session_scope
@@ -30,24 +32,36 @@ from app.modules.meals.router import router as meals_router
 from app.modules.nutrition.router import router as nutrition_router
 from app.modules.profile.router import router as profile_router
 from app.modules.recognize.router import router as recognize_router
+from app.modules.shiyun.router import router as shiyun_router
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
  
+# 模块导入阶段完成配置解析与日志初始化，保证后续各模块取 logger 时格式已就绪
 settings = get_settings()
 configure_logging(settings.log_level)
 logger = get_logger("main")
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
     """启动时建表（幂等）。数据库不可用则启动失败，避免带病运行。"""
     logger.info("应用启动中：%s", settings.app_name)
     init_db()
+    # 预热三项较重资源（BERT 意图模型、嵌入模型、本机小模型），失败只降级不阻断启动
+    bert_ok = warmup_bert()
+    embed_ok = warmup_embeddings()
+    fast_ok = warmup_fast_chat_model()
+    logger.info(
+        "数据库就绪，BERT=%s embedding=%s 小模型=%s，服务可接收请求",
+        "已加载" if bert_ok else "未加载",
+        "已加载" if embed_ok else "未加载",
+        "已加载" if fast_ok else "未加载",
+    )
+    # 检查点 saver 挂到 app.state，供助手路由经 _checkpointer(request) 取用
     async with checkpointer_lifespan() as saver:
-        init_recipe_graph(saver)
-        logger.info("数据库与对话检查点就绪，服务可接收请求")
+        app.state.checkpointer = saver
         yield
     logger.info("应用已关闭")
 
@@ -72,6 +86,7 @@ for _router in (
     fridge_router,
     kitchen_router,
     knowledge_router,
+    shiyun_router,
     assistant_router,
 ):
     app.include_router(_router)

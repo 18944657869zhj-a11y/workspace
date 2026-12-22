@@ -13,6 +13,7 @@ from typing import Any
 
 from app.core.config import get_settings
 
+# 从 rag 目录向上两层到后端根目录，再进 data 下的原件与解析缓存目录
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 RAW_PDF_DIR = _BACKEND_ROOT / "data" / "raw" / "pdf"
 PROCESSED_KB_DIR = _BACKEND_ROOT / "data" / "processed" / "kb"

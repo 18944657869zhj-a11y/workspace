@@ -1,0 +1,629 @@
+"""助手图运行时：checkpoint 续跑、流式可见文本、interrupt 打包。"""
+
+# 上游 AssistantService 负责账本、上下文和工具构建，本模块调用 orchestrator 跑图并把结果交给接口层。
+# 这里统一处理首次执行、确认续跑、流式事件和 checkpoint 清理，业务写操作仍由 write_flow 完成。
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import AsyncIterator
+from typing import Any
+
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langgraph.types import Command
+
+from app.agents.call_ctx import bind_call
+from app.agents.intent import resolve_intent
+from app.agents.write_const import WRITE_TOOLS
+from app.agents.write_detect import is_write_turn
+from app.llm.trace import trace_config
+
+# 完成态措辞：只有真的调用了写工具才允许出现，否则是模型自报成功。
+_COMPLETION_CLAIM = re.compile(
+    r"(已(?:经)?(?:为您|为你|帮您|帮你)?(?:提交|添加|加|记录|记|保存|删除|删|改|修改|更新|复刻|移除|录入|设置|设为)|"
+    r"已从.{0,24}(?:更新|修改|改为|变成|变为)|"
+    r"完成(?:录入|添加|记录|保存|修改|更新)|录入成功|写入成功|已按确认)"
+)
+
+
+def last_user_text(messages: list[Any]) -> str:
+    """从消息列表倒序取最后一条用户话；没有则返回空串。"""
+    # 路由和写准备都以最新 HumanMessage 为本轮指令，忽略之后的工具或系统内部消息。
+    for msg in reversed(messages or []):
+        if isinstance(msg, HumanMessage):
+            content = msg.content
+            return content if isinstance(content, str) else str(content)
+    return ""
+
+
+async def invoke_tool(tool: Any, args: dict[str, Any] | None = None) -> Any:
+    """调用工具并把 JSON 字符串解析成对象；解析失败时包一层 raw，避免预取中断。"""
+    # 工具协议允许返回字典或 JSON 字符串，这里收敛成预取/写流程都能处理的 Python 对象。
+    raw = await tool.ainvoke(args or {})
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            # 非 JSON 文本仍保留给模型或日志，但不能假装解析成空事实。
+            return {"raw": raw}
+    return raw
+
+
+def history_to_messages(history: list[dict[str, Any]]) -> list[BaseMessage]:
+    """把账本里的 role/content 字典转成 LangChain 消息，供图输入。"""
+    out: list[BaseMessage] = []
+    for item in history:
+        role = item.get("role")
+        content = str(item.get("content") or "")
+        if role == "system":
+            out.append(SystemMessage(content=content))
+        elif role == "user":
+            out.append(HumanMessage(content=content))
+        elif role == "assistant":
+            out.append(AIMessage(content=content))
+    # 未知角色不进入图消息，防止账本扩展字段被误当成用户指令。
+    return out
+
+
+def visible_stream_text(msg: Any) -> str:
+    """只把用户能看的回答增量拿出来，工具调用和 ToolMessage 不往前端推。"""
+    # 系统事实和工具结果可能含内部 id、提示词或检索结构，不能作为回答正文泄漏到 delta。
+    if isinstance(msg, (ToolMessage, SystemMessage)):
+        return ""
+    # 带工具调用的 AIMessageChunk 属于模型内部决策阶段，等最终正文或确认卡再输出。
+    if getattr(msg, "tool_call_chunks", None) or getattr(msg, "tool_calls", None):
+        return ""
+    content = getattr(msg, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        # 多模态消息块只抽文本部分并拼接，保持流式协议仍是纯字符串。
+        parts = [p.get("text", "") if isinstance(p, dict) else str(p) for p in content]
+        return "".join(parts)
+    return ""
+
+
+def last_ai_text(messages: list[Any]) -> str:
+    """取最后一条不含 tool_calls 的助手正文，作为本轮最终回答。"""
+    # 工具调用轮的 AIMessage 可能正文为空或只是中间计划，最终回答应取最后一个纯文本 AI 消息。
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and not getattr(msg, "tool_calls", None):
+            content = msg.content
+            if isinstance(content, str):
+                return content.strip()
+            if isinstance(content, list):
+                parts = [
+                    p.get("text", "") if isinstance(p, dict) else str(p) for p in content
+                ]
+                return "".join(parts).strip()
+    return ""
+
+
+def sources_from_tools(messages: list[Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """从工具结果里抽出引用 sources，以及 refused/cached/count 等观测字段。"""
+    sources: list[dict[str, Any]] = []
+    meta: dict[str, Any] = {}
+    for msg in messages:
+        # 只有 ToolMessage 携带可核验工具返回，模型自述的 sources 不作为引用来源。
+        if not isinstance(msg, ToolMessage):
+            continue
+        raw = msg.content if isinstance(msg.content, str) else str(msg.content)
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            # 非 JSON 工具文本可以参与回答，但无法提取结构化引用，直接跳过。
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("sources"):
+            # 后出现的检索结果成为最终引用集，与最后一次有效补查保持一致。
+            sources = list(data["sources"])
+        # 观测元数据逐工具合并，只暴露约定键，避免完整工具响应进入接口 meta。
+        meta = {
+            **meta,
+            **{k: data[k] for k in ("refused", "cached", "count") if k in data},
+        }
+    return sources, meta
+
+
+def checkpoint_incomplete(snapshot: Any) -> bool:
+    """图还没跑完（next 非空）时返回 True，本轮应续跑而不是新开一轮。"""
+    # next 是 saver 记录的待执行节点；调用方会先单独检查 interrupt，再处理其它未完成状态。
+    nxt = getattr(snapshot, "next", None) or ()
+    return bool(nxt)
+
+
+def snapshot_interrupts(snapshot: Any) -> tuple[Any, ...]:
+    """取出 checkpoint 上的 interrupt；有的版本挂在 snapshot，有的挂在 tasks。"""
+    # 优先读取新版顶层位置，兼容旧版再展开各 task，统一返回元组便于序列化。
+    items = tuple(getattr(snapshot, "interrupts", None) or ())
+    if items:
+        return items
+    found: list[Any] = []
+    for task in getattr(snapshot, "tasks", None) or ():
+        found.extend(getattr(task, "interrupts", None) or ())
+    return tuple(found)
+
+
+def _jsonable(value: Any) -> Any:
+    """把 interrupt 值收成可 JSON 序列化的结构，未知类型转字符串。"""
+    # 确认卡可含嵌套草稿和 Pydantic/日期等对象，递归转换避免 SSE/响应序列化在最后一公里失败。
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return str(value)
+
+
+def interrupt_payload(interrupts: tuple[Any, ...] | list[Any]) -> dict[str, Any]:
+    """把 LangGraph interrupt 收成前端确认卡：interrupts + action_requests。"""
+    items = []
+    for item in interrupts:
+        # 保留 interrupt id 供前端对应暂停事件，value 则转成可序列化业务内容。
+        value = getattr(item, "value", item)
+        items.append({
+            "id": str(getattr(item, "id", "") or ""),
+            "value": _jsonable(value),
+        })
+    first = items[0]["value"] if items else {}
+    requests = []
+    if isinstance(first, dict):
+        requests = list(first.get("action_requests") or [])
+        # 旧格式可能直接把单条动作放在顶层
+        # 兼容读取不改变新协议，前端始终能从 action_requests 获取统一列表。
+        if not requests and first.get("name"):
+            requests = [first]
+    return {"interrupts": items, "action_requests": requests}
+
+
+def unwrap_graph_result(result: Any) -> tuple[dict[str, Any], tuple[Any, ...]]:
+    """v2 invoke 结果可能包一层 value/interrupts，这里拆成状态字典和中断列表。"""
+    # 同时兼容 LangGraph 返回包装对象和普通状态字典，后续确认卡与结果提取无需关心版本外形。
+    interrupts = tuple(getattr(result, "interrupts", None) or ())
+    value = getattr(result, "value", result)
+    if isinstance(value, dict):
+        return value, interrupts
+    return dict(value or {}), interrupts
+
+
+def graph_config(user_id: int, session_id: str, thread_id: str) -> dict[str, Any]:
+    """组装图运行配置：观测 trace + checkpoint 用的 thread_id。"""
+    # trace 负责观测，configurable.thread_id 负责恢复状态；两者都带用户会话语境但用途不同。
+    config = dict(trace_config("assistant", user_id=user_id, session_id=session_id) or {})
+    config["configurable"] = {"thread_id": thread_id}
+    return config
+
+
+def _last_packed_user(packed_messages: list[dict[str, Any]]) -> str:
+    """从已打包的模型上下文里取最后一条用户话。"""
+    # 使用打包后的末条用户话，可与 rewrite 后的实际图输入保持一致。
+    for item in reversed(packed_messages or []):
+        if item.get("role") == "user":
+            return str(item.get("content") or "")
+    return ""
+
+
+def hide_write_stream(
+    packed_messages: list[dict[str, Any]],
+    *,
+    forced_intent: str | None = None,
+    previous_workflow: str = "",
+    active_workflow: str = "",
+) -> bool:
+    """写操作轮次不把专科中间文本推给前端，等确认卡或最终结果。"""
+    text = _last_packed_user(packed_messages)
+    # active 优先能延续当前专科，forced_intent 则保留调用方明确指定的路由约束。
+    previous = active_workflow or previous_workflow or ""
+    intent = resolve_intent(text, forced=forced_intent, previous_workflow=previous)
+    # 只隐藏流式中间正文，不会吞掉 interrupt、最终 result 或确认后的回答。
+    return is_write_turn(intent, text)
+
+
+def claimed_write_without_commit(answer: str, messages: list[Any]) -> bool:
+    """回答声称已改但本轮没有写工具返回时返回 True，防止模型自报成功。"""
+    # 只有 ToolMessage 才是真实工具结果，AIMessage 里自述的「已保存」不算提交证据。
+    if not _COMPLETION_CLAIM.search(answer or ""):
+        return False
+    for msg in messages:
+        if isinstance(msg, ToolMessage) and str(getattr(msg, "name", "") or "") in WRITE_TOOLS:
+            return False
+    return True
+
+
+def result_payload(result: dict[str, Any], previous_workflow: str) -> dict[str, Any]:
+    """把图最终状态收成接口返回：回答、意图、引用、观测字段。"""
+    messages = result.get("messages") or []
+    # 最终正文与流式 delta 使用同一消息选择规则，避免工具调用中间态成为账本回答。
+    answer = last_ai_text(messages) or ""
+    active = str(result.get("active_workflow") or result.get("intent") or "")
+    sources, meta = sources_from_tools(messages)
+    # 完成态守卫：专科agent可能自报「已记录」，但本轮没有写工具返回就一律不认。
+    if claimed_write_without_commit(answer, messages):
+        answer = "我还没有执行这项修改。请确认要添加、修改或删除什么，我会先给你确认卡。"
+    grounded = ground_answer(answer, messages)
+
+    return {
+        # ground_answer 只做风险提示，不替换业务工具的真实数据或重新计算营养。
+        "answer": grounded,
+        "intent": result.get("intent") or active or "guide",
+        "active_workflow": active,
+        "previous_workflow": previous_workflow,
+        "sources": sources,
+        "meta": meta,
+        "messages": messages,
+    }
+
+
+def ground_answer(answer: str, messages: list[Any]) -> str:
+    """专科说完后核对关键数字是否来自本轮工具结果；对不上就改口，避免编造。"""
+    text = (answer or "").strip()
+    if not text:
+        return text
+    facts = []
+    # 可信数字来自工具原文和 query_flow 注入的"当前真实数据"，不采信模型自己的历史消息。
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            facts.append(msg.content if isinstance(msg.content, str) else str(msg.content))
+        elif isinstance(msg, SystemMessage) and "当前真实数据" in str(msg.content):
+            facts.append(str(msg.content))
+    blob = "\n".join(facts)
+    # 本轮没有可核对事实时无法判断数字来源，保留回答而不是误拦截纯文本内容。
+    if not blob:
+        return text
+    import re
+
+    claimed = set(re.findall(r"\d+(?:\.\d+)?", text))
+    known = set(re.findall(r"\d+(?:\.\d+)?", blob))
+    # 1/2/3/7/10 常出现在序号、天数、满分里，不当成编造数字
+    # 该白名单降低误报，也意味着它不是完整的数值事实校验器。
+    extra = {n for n in claimed if n not in known and n not in {"1", "2", "3", "7", "10"}}
+    # 只有出现额外数字且语义涉及热量/重量/库存时追加提醒，不自动改写用户看到的原答案。
+    if extra and any(token in text for token in ("kcal", "千卡", "克", "热量", "库存")):
+        return text + "\n\n（以上数字以系统查询结果为准，如有出入请再问一次。）"
+    return text
+
+
+async def prepare_run(
+    *,
+    user_id: int,
+    session_id: str,
+    packed_messages: list[dict[str, Any]],
+    forced_intent: str | None,
+    tools: list[Any] | None,
+    previous_workflow: str,
+    active_workflow: str,
+    checkpointer: Any,
+    thread_id: str,
+) -> tuple[Any, dict[str, Any], dict[str, Any] | None]:
+    """准备本轮运行：绑工具、组图；若 checkpoint 上有确认卡或未跑完，返回续跑信号。"""
+    # 在组图前绑定当前请求，保证即使命中已编译图缓存，live tool 也使用本次用户会话。
+    bind_call(
+        tools=list(tools or []),
+        state={
+            "user_id": user_id,
+            "session_id": session_id,
+            "forced_intent": forced_intent,
+            "active_workflow": active_workflow or "",
+            "previous_workflow": previous_workflow or "",
+        },
+    )
+    from app.agents.orchestrator import build_assistant_graph, turn_intent
+
+    graph = build_assistant_graph(tools, checkpointer=checkpointer)
+    # thread_id 缺省时退化为 session_id，正常服务层会传入 user_id:session_id 形式的隔离键。
+    config = graph_config(user_id, session_id, thread_id or session_id)
+    if checkpointer is not None:
+        # 新输入前先检查 saver，未处理的确认卡拥有最高优先级，不能被新消息覆盖。
+        snapshot = await graph.aget_state(config)
+        if snapshot_interrupts(snapshot):
+            # 上一轮确认卡还没处理，本轮不能当新对话开跑
+            # __hitl__ 只是运行时内部信号，调用方会从 snapshot 读取并返回真实确认卡。
+            return graph, config, {"__hitl__": True}
+        if checkpoint_incomplete(snapshot):
+            # payload=None 表示从 checkpoint 续跑，不重新灌 messages
+            # 非 interrupt 的未完成图也从断点继续，避免重复执行已完成的工具或节点。
+            return graph, config, None
+        if snapshot.values:
+            # 上一轮已结束，清掉旧 thread，避免新消息叠在旧状态上
+            # 只有已完成状态才清理；确认卡和其它暂停状态已在上面提前返回。
+            await checkpointer.adelete_thread(config["configurable"]["thread_id"])
+    previous = active_workflow or previous_workflow or ""
+    # 在进入图前先做一轮意图与草稿纠偏，并写入 forced_intent，route 节点会优先采用这个合法结果。
+    decided = turn_intent(
+        _last_packed_user(packed_messages),
+        forced=forced_intent,
+        previous_workflow=previous,
+        user_id=user_id,
+        session_id=session_id,
+    )
+    payload = {
+        # packed_messages 包含系统安全约束、摘要和最近窗口，转换后作为一轮新的图输入。
+        "messages": history_to_messages(packed_messages),
+        "user_id": user_id,
+        "session_id": session_id,
+        "forced_intent": decided,
+        "active_workflow": active_workflow or "",
+        "previous_workflow": previous_workflow or "",
+    }
+    # 再绑完整 payload，保证首个 load/专科工具能读取与图一致的 user/session/intent 状态。
+    bind_call(state=payload)
+    return graph, config, payload
+
+
+def _interrupted(values: dict[str, Any], interrupts: tuple[Any, ...]) -> dict[str, Any]:
+    """非流式接口遇到确认卡时的统一返回：interrupted=True，answer 留空。"""
+    # 暂停不是已完成回答，因而不写 answer、不附旧引用；服务层也不会把确认卡当作普通回合收尾。
+    return {
+        "interrupted": True,
+        "interrupt": interrupt_payload(interrupts),
+        "answer": "",
+        "intent": values.get("intent") or "",
+        "active_workflow": values.get("active_workflow") or "",
+        "sources": [],
+        "meta": {},
+    }
+
+
+async def run_assistant(
+    *,
+    user_id: int,
+    session_id: str,
+    packed_messages: list[dict[str, Any]],
+    forced_intent: str | None = None,
+    tools: list[Any] | None = None,
+    previous_workflow: str = "",
+    active_workflow: str = "",
+    checkpointer: Any = None,
+    thread_id: str = "",
+) -> dict[str, Any]:
+    """非流式跑一轮助手：可能直接返回确认卡，否则返回最终回答。"""
+    # prepare_run 的三类 payload 分别是新输入、从 checkpoint 续跑的 None、已有 HITL 的内部信号。
+    graph, config, payload = await prepare_run(
+        user_id=user_id,
+        session_id=session_id,
+        packed_messages=packed_messages,
+        forced_intent=forced_intent,
+        tools=tools,
+        previous_workflow=previous_workflow,
+        active_workflow=active_workflow,
+        checkpointer=checkpointer,
+        thread_id=thread_id,
+    )
+    if isinstance(payload, dict) and payload.get("__hitl__"):
+        # 已存在确认卡时只重发卡片，不再次 ainvoke，防止用户的新消息被混入暂停图。
+        snapshot = await graph.aget_state(config)
+        packed = interrupt_payload(snapshot_interrupts(snapshot))
+        return {
+            "interrupted": True,
+            "interrupt": packed,
+            "answer": "",
+            "intent": (snapshot.values or {}).get("intent") or "",
+            "active_workflow": (snapshot.values or {}).get("active_workflow") or "",
+            "sources": [],
+            "meta": {},
+        }
+    if checkpointer is not None:
+        # v2 包装由 unwrap_graph_result 兼容处理，interrupt 与正常状态走不同返回。
+        result = await graph.ainvoke(payload, config=config, version="v2")
+    else:
+        # 无 saver 时走同步 invoke，测试和本地无 checkpoint 场景用
+        # 无 checkpoint 就没有跨轮确认恢复能力，适用于不需要 HITL 的轻量调用场景。
+        result = graph.invoke(
+            payload,
+            config=trace_config("assistant", user_id=user_id, session_id=session_id),
+        )
+    values, interrupts = unwrap_graph_result(result)
+    if interrupts:
+        # 本次执行新产生的确认卡直接返回，不提取中间 AI 文本作为最终回答。
+        return _interrupted(values, interrupts)
+    return result_payload(values, previous_workflow)
+
+
+async def stream_assistant(
+    *,
+    user_id: int,
+    session_id: str,
+    packed_messages: list[dict[str, Any]],
+    forced_intent: str | None = None,
+    tools: list[Any] | None = None,
+    previous_workflow: str = "",
+    active_workflow: str = "",
+    checkpointer: Any = None,
+    thread_id: str = "",
+) -> AsyncIterator[tuple[str, Any]]:
+    """流式跑一轮：先可能吐 interrupt，再吐 delta，最后吐 result。"""
+    # 事件协议由运行时固定为 interrupt/delta/result，AssistantService 再转换成对应 SSE 事件。
+    graph, config, payload = await prepare_run(
+        user_id=user_id,
+        session_id=session_id,
+        packed_messages=packed_messages,
+        forced_intent=forced_intent,
+        tools=tools,
+        previous_workflow=previous_workflow,
+        active_workflow=active_workflow,
+        checkpointer=checkpointer,
+        thread_id=thread_id,
+    )
+    if isinstance(payload, dict) and payload.get("__hitl__"):
+        # 待确认会话只推 interrupt 并结束，不发送 result，避免上层把空答案写入账本。
+        snapshot = await graph.aget_state(config)
+        yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
+        return
+    decided = payload.get("forced_intent") if isinstance(payload, dict) else forced_intent
+    # 写轮次在流开始前计算隐藏开关，避免专科边生成边把未确认操作描述成已完成。
+    hide_deltas = hide_write_stream(
+        packed_messages,
+        forced_intent=decided,
+        previous_workflow=previous_workflow,
+        active_workflow=active_workflow,
+    )
+    final: dict[str, Any] = {}
+    # streamed 用于全文去重和末尾补发，final 只接受父图最终 values。
+    streamed = False
+    async for part in graph.astream(
+        payload,
+        config=config,
+        stream_mode=["messages", "values"],
+        subgraphs=True,
+        version="v2",
+    ):
+        mode = part["type"]
+        data = part["data"]
+        # subgraphs=True 会带命名空间，只有空 ns 的 values 才代表父图状态。
+        namespace = part.get("ns") or ()
+        # 只收父图 values，子图 values 不当最终状态
+        if mode == "values" and isinstance(data, dict) and not namespace:
+            final = data
+            continue
+        if mode != "messages" or hide_deltas:
+            continue
+        # messages 模式可能返回 (message, metadata)，正文始终是首项。
+        msg = data[0] if isinstance(data, tuple) else data
+        # 已经推过增量后，完整 AIMessage 再来一遍会重复，丢掉
+        # AIMessageChunk 可持续推送，完整 AIMessage 只在没有增量时作为候选正文。
+        if streamed and isinstance(msg, AIMessage) and not isinstance(msg, AIMessageChunk):
+            continue
+        text = visible_stream_text(msg)
+        if text:
+            streamed = True
+            yield ("delta", text)
+    snapshot = None
+    if checkpointer is not None:
+        # 流结束后以 saver 为准确认是否出现 interrupt，因为写节点可能没有任何可见 delta。
+        snapshot = await graph.aget_state(config)
+        if snapshot_interrupts(snapshot):
+            # 确认卡优先于 result 返回，等待下一次 resume 才提交写操作。
+            yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
+            return
+        if not final:
+            # 某些执行路径只保存状态而未发父图 values，可从 snapshot 补齐最终结果。
+            final = dict(snapshot.values or {})
+    result = result_payload(final, previous_workflow)
+    if not streamed and result["answer"]:
+        # 全程没吐出增量时，把最终回答补成一条 delta，前端才有字
+        # 这也覆盖 hide_deltas 的写轮次：中间文本被隐藏，但最终追问/提交结果仍完整可见。
+        yield ("delta", result["answer"])
+    # result 永远最后发送，供服务层统一落账本和更新工作流字段。
+    yield ("result", result)
+
+
+async def resume_assistant(
+    *,
+    user_id: int,
+    session_id: str,
+    decisions: list[dict[str, Any]],
+    tools: list[Any] | None = None,
+    previous_workflow: str = "",
+    checkpointer: Any = None,
+    thread_id: str = "",
+) -> dict[str, Any]:
+    """用户确认/取消/编辑确认卡后，用 Command(resume) 续跑图。"""
+    # 续跑仍绑定当前请求的新工具实例，原始写工具会使用本次数据库会话执行。
+    bind_call(tools=list(tools or []), state={"user_id": user_id, "session_id": session_id})
+    from app.agents.orchestrator import build_assistant_graph
+
+    graph = build_assistant_graph(tools, checkpointer=checkpointer)
+    config = graph_config(user_id, session_id, thread_id or session_id)
+    # 不灌入新 HumanMessage，decisions 只恢复 interrupt 暂停点，保证确认的是原先那张卡。
+    result = await graph.ainvoke(
+        Command(resume={"decisions": decisions}),
+        config=config,
+        version="v2",
+    )
+    values, interrupts = unwrap_graph_result(result)
+    # 一个流程允许再次 interrupt，例如后续节点仍需确认，不能强行当作完成。
+    if interrupts:
+        return _interrupted(values, interrupts)
+    return result_payload(values, previous_workflow)
+
+
+async def resume_assistant_stream(
+    *,
+    user_id: int,
+    session_id: str,
+    decisions: list[dict[str, Any]],
+    tools: list[Any] | None = None,
+    previous_workflow: str = "",
+    checkpointer: Any = None,
+    thread_id: str = "",
+) -> AsyncIterator[tuple[str, Any]]:
+    """流式续跑确认卡：确认后的回答按 delta 推，若再次中断则吐 interrupt。"""
+    # 与新回合流式不同，这里以 Command(resume) 为唯一输入，不重新做意图路由或上下文打包。
+    bind_call(tools=list(tools or []), state={"user_id": user_id, "session_id": session_id})
+    from app.agents.orchestrator import build_assistant_graph
+
+    graph = build_assistant_graph(tools, checkpointer=checkpointer)
+    config = graph_config(user_id, session_id, thread_id or session_id)
+    final: dict[str, Any] = {}
+    streamed = False
+    async for part in graph.astream(
+        Command(resume={"decisions": decisions}),
+        config=config,
+        stream_mode=["messages", "values"],
+        subgraphs=True,
+        version="v2",
+    ):
+        mode = part["type"]
+        data = part["data"]
+        namespace = part.get("ns") or ()
+        # 与普通流式使用同一父图状态筛选规则，子图 values 不会提前触发账本收尾。
+        if mode == "values" and isinstance(data, dict) and not namespace:
+            final = data
+            continue
+        if mode != "messages":
+            continue
+        msg = data[0] if isinstance(data, tuple) else data
+        # 续跑后的正文允许推送，因为用户已完成确认；仍按 chunk/全文规则去重。
+        if streamed and isinstance(msg, AIMessage) and not isinstance(msg, AIMessageChunk):
+            continue
+        text = visible_stream_text(msg)
+        if text:
+            streamed = True
+            yield ("delta", text)
+    snapshot = await graph.aget_state(config) if checkpointer is not None else None
+    if snapshot is not None and snapshot_interrupts(snapshot):
+        # 再次暂停时不发送 result，等待新的 decisions 继续恢复。
+        yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
+        return
+    if snapshot is not None and not final:
+        final = dict(snapshot.values or {})
+    result = result_payload(final, previous_workflow)
+    # 无增量时补最终正文，确保取消、失败或固定成功文案也能被前端看到。
+    if not streamed and result["answer"]:
+        yield ("delta", result["answer"])
+    yield ("result", result)
+
+
+async def pending_interrupt(
+    *,
+    user_id: int,
+    session_id: str,
+    tools: list[Any] | None = None,
+    checkpointer: Any = None,
+    thread_id: str = "",
+) -> dict[str, Any] | None:
+    """查询当前会话是否还有未处理的确认卡；没有 saver 或没有中断则返回 None。"""
+    # 没有 checkpoint 就不可能跨请求保存确认卡，直接返回 None。
+    if checkpointer is None:
+        return None
+    # 绑定当前工具以兼容组图与缓存访问，本函数只读状态，不执行任何节点或工具。
+    bind_call(tools=list(tools or []), state={"user_id": user_id, "session_id": session_id})
+    from app.agents.orchestrator import build_assistant_graph
+
+    graph = build_assistant_graph(tools, checkpointer=checkpointer)
+    config = graph_config(user_id, session_id, thread_id or session_id)
+    # aget_state 不推进图，仅把已保存 interrupt 打包给服务层进一步补充业务展示信息。
+    snapshot = await graph.aget_state(config)
+    interrupts = snapshot_interrupts(snapshot)
+    if not interrupts:
+        return None
+    return interrupt_payload(interrupts)

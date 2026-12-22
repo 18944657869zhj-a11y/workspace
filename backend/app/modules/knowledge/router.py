@@ -21,5 +21,6 @@ def ask(
     payload: AskIn,
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 按 knowledge 维度限流，检索与 LLM 均在服务层完成
     enforce_llm_rate_limit(user.id, "knowledge")
     return success(KnowledgeService().ask(payload))

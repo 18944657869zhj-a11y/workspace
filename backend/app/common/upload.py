@@ -1,4 +1,8 @@
-"""上传校验与 LLM 接口限流共用依赖。"""
+"""上传校验与 LLM 接口限流共用依赖。
+
+read_validated_image 在调用视觉模型前挡住非法格式、空文件与超大文件；
+enforce_llm_rate_limit 按 (scope, user_id) 在缓存里做 60 秒滑动窗口计数。
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ from app.common.exceptions import AppException
 from app.core.config import get_settings
 from app.infra.cache import check_rate_limit
 
+# 允许的上传图片 MIME；image/jpg 会在返回时归一成 image/jpeg
 _ALLOWED_MIMES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
 
 
@@ -29,5 +34,6 @@ def read_validated_image(image: UploadFile) -> tuple[bytes, str]:
 def enforce_llm_rate_limit(user_id: int, scope: str = "llm") -> None:
     """按用户滑动窗口限流，防止大模型接口被刷爆。"""
     limit = get_settings().rate_limit_llm_per_min
+    # 键按 scope 分桶（vision / recipes / assistant 等），避免一个功能耗尽其他功能配额
     if not check_rate_limit(f"rl:{scope}:u:{user_id}", limit=limit, window_sec=60):
         raise AppException("请求过于频繁，请稍后再试", code=42900, status_code=429)

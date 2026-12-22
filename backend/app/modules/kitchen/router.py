@@ -1,14 +1,19 @@
-"""厨房助手接口：含食查查安全工作流、菜谱推荐、点餐评估与烹饪指导。"""
+"""厨房助手接口：含食查查安全工作流、菜谱推荐、点餐评估与烹饪指导。
+
+所有端点都经 get_current_user 鉴权并按功能维度限流；流式端点把 service 产出的事件
+包成 SSE，并在流开始后以 error 事件兜底异常。
+"""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterable, Iterable
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.common.response import success
-from app.common.sse import sse, sse_async
+from app.common.sse import error_event
 from app.common.upload import enforce_llm_rate_limit, read_validated_image
 from app.infra.db import session_scope
 from app.infra.tables import User as UserRow
@@ -32,7 +37,7 @@ def what_to_eat(
     return success(data)
 
 
-@router.post("/api/what-to-eat/recipes/stream")
+@router.post("/api/what-to-eat/recipes/stream", response_class=EventSourceResponse)
 async def what_to_eat_stream(
     meal_type: str = Form("lunch"),
     people_count: int = Form(1),
@@ -43,10 +48,11 @@ async def what_to_eat_stream(
     mode: str = Form("eat"),
     dishes: int = Form(3),
     user: UserRow = Depends(get_current_user),
-) -> StreamingResponse:
+) -> AsyncIterable[ServerSentEvent]:
+    # mode=eat/cook 与 dishes 由前端表单传入；按 recipes_stream 维度限流
     enforce_llm_rate_limit(user.id, "recipes_stream")
-    return sse_async(
-        KitchenService.stream_recipes(
+    try:
+        async for event in KitchenService.stream_recipes(
             user.id,
             meal_type,
             people_count,
@@ -56,8 +62,11 @@ async def what_to_eat_stream(
             thread_id,
             mode,
             dishes,
-        )
-    )
+        ):
+            yield ServerSentEvent(data=event, event=str(event.get("type") or "message"))
+    except Exception as exc:  # noqa: BLE001
+        err = error_event(str(exc))
+        yield ServerSentEvent(data=err, event="error")
 
 
 @router.post("/api/what-to-eat/recipes/replace", summary="换一道菜")
@@ -72,14 +81,19 @@ def replace_recipe(
     return success(data)
 
 
-@router.post("/api/cooking/steps/stream")
+@router.post("/api/cooking/steps/stream", response_class=EventSourceResponse)
 def cooking_steps_stream(
     dish_name: str = Form(...),
     ingredients: str = Form(""),
     user: UserRow = Depends(get_current_user),
-) -> StreamingResponse:
+) -> Iterable[ServerSentEvent]:
     enforce_llm_rate_limit(user.id, "cooking")
-    return sse(KitchenService().stream_cooking_steps(dish_name, ingredients, user_id=user.id))
+    try:
+        for event in KitchenService().stream_cooking_steps(dish_name, ingredients, user_id=user.id):
+            yield ServerSentEvent(data=event, event=str(event.get("type") or "message"))
+    except Exception as exc:  # noqa: BLE001
+        err = error_event(str(exc))
+        yield ServerSentEvent(data=err, event="error")
 
 
 @router.post("/api/what-to-eat/order-check")
@@ -109,6 +123,7 @@ def label_check(
 ) -> dict[str, Any]:
     enforce_llm_rate_limit(user.id, "vision")
     image_bytes, _ = read_validated_image(image)
+    # 从档案取过敏原与忌口注入安全工作流，避免前端可伪造的宽松参数
     with session_scope() as session:
         prof = ProfileService(session).get_profile(user.id)
     return success(
@@ -122,4 +137,5 @@ def label_check(
 
 @router.get("/api/blind-box")
 def blind_box() -> dict[str, Any]:
+    # 纯本地随机，不耗 LLM 也不依赖登录
     return success(KitchenService.blind_box())

@@ -1,4 +1,7 @@
-"""三餐记录接口：含今日记录、历史列表、一键复刻与逻辑删除。"""
+"""三餐记录接口：含今日记录、历史列表、一键复刻与逻辑删除。
+
+所有端点经 get_current_user 鉴权，user.id 贯穿到服务层做数据归属隔离。
+"""
 
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ def meals_history(
     days: int = Query(default=7, ge=1, le=90),
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # 限制查询窗口 1~90 天，避免一次拉出过多历史
     with session_scope() as session:
         meals = MealService(session).history(days=days, user_id=user.id)
     return success({"meals": meals})
@@ -49,6 +53,7 @@ def clone_meal(
     meal_type: str | None = Query(default=None),
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
+    # meal_type 可选，用于把早餐复刻成午餐等场景
     with session_scope() as session:
         new_id = MealService(session).clone_meal(meal_id, user_id=user.id, target_meal_type=meal_type)
     return success({"meal_id": new_id})
