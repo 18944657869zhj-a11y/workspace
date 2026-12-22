@@ -16,8 +16,8 @@ class Settings(BaseSettings):
     # DashScope OpenAI 兼容模式
     dashscope_api_key: str = ""
     dashscope_base_url: str = "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1"
-    # 纯文本任务主模型：本机 Ollama qwen3:8b-q4_K_M（原云端 DashScope glm/qwen 额度耗尽时不可用）
-    chat_model: str = "qwen3:8b-q4_K_M"
+    # 纯文本任务主模型：DashScope 外部平台 deepseek-v4.1-flash-1214（关思考直出）
+    chat_model: str = "deepseek-v4.1-flash-1214"
     # 图片任务（拍照识别、配料表、外卖单）才用多模态
     vision_model: str = "qwen3.8-omni-flash-realtime"
     # 重写、路由回落、记忆、摘要走本机 Ollama 小模型

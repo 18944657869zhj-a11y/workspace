@@ -35,16 +35,9 @@ def _build(model: str) -> ChatOpenAI:
 
 # 三个模型入口都用 lru_cache 保持单例，避免重复构造客户端
 @lru_cache
-def get_chat_model() -> ChatOllama:
-    """纯文本主模型：本机 Ollama qwen3:8b-q4_K_M（关闭思考链，直出答案）。"""
-    settings = get_settings()
-    return ChatOllama(
-        model=settings.chat_model,
-        base_url=settings.ollama_base_url,
-        temperature=0.7,
-        # qwen3 默认先输出思考过程，关闭后与云端“关思考”口径一致，延迟更低
-        reasoning=False,
-    )
+def get_chat_model() -> ChatOpenAI:
+    """纯文本主模型：DashScope 外部平台 deepseek-v4.1-flash-1214（已在 _build 关思考）。"""
+    return _build(get_settings().chat_model)
 
 
 @lru_cache
