@@ -86,6 +86,7 @@ def invoke_structured(
     user: str,
     *,
     feature: str = "chat",
+    run_name: str = "",
     temperature: float | None = None,
     seed: int | None = None,
     extra_options: dict[str, Any] | None = None,
@@ -96,7 +97,8 @@ def invoke_structured(
     temperature=0 + 固定 seed + 单线程贪婪解码保证可复现），未传则沿用模型默认，不污染单例。
     """
     messages = [SystemMessage(system), HumanMessage(user)]
-    config = trace_config("chat_structured", feature=feature)
+    # run_name 为追踪里的 observation 名称；不传时用通用名，调用方应传业务可读名。
+    config = trace_config(run_name or "chat_structured", feature=feature)
     model = _chat_for(feature)
     updates: dict[str, Any] = {}
     if temperature is not None:
@@ -126,10 +128,11 @@ async def ainvoke_structured(
     user: str,
     *,
     feature: str = "chat",
+    run_name: str = "",
 ) -> T:
     """invoke_structured 的异步版（膳食方案按天并行用）。"""
     messages = [SystemMessage(system), HumanMessage(user)]
-    config = trace_config("chat_structured", feature=feature)
+    config = trace_config(run_name or "chat_structured", feature=feature)
     try:
         bound = _chat_for(feature).with_structured_output(schema)
         return _coerce_schema(schema, await bound.ainvoke(messages, config=config))

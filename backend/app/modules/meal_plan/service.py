@@ -83,7 +83,11 @@ async def _generate_single_day(
     )
     try:
         parsed = await ainvoke_structured(
-            PlanDayOut, system, user_msg, feature="meal_plan_day"
+            PlanDayOut,
+            system,
+            user_msg,
+            feature="meal_plan_day",
+            run_name="meal_plan.day",
         )
         valid_meals: list[dict[str, Any]] = []
         for m in parsed.meals:
@@ -310,6 +314,7 @@ class MealPlanService:
                 f"原菜品：{item.dish_name}（{item.meal_type}，目标热量约 {item.calories:.0f} kcal）。"
                 f"替换原因：{reason}。严禁包含：{hard_constraints or '无'}。",
                 feature="meal_plan_replace",
+                run_name="meal_plan.replace_preview",
             )
             draft.update({
                 "dish_name": str(rep.dish_name or f"轻食替代餐（{item.meal_type}）"),

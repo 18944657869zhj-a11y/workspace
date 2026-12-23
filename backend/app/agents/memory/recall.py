@@ -47,6 +47,7 @@ def summarize_session(previous_summary: str, older_messages: list[dict[str, Any]
             "不要写入寒暄、指南条文复述、冰箱瞬时状态、医疗结论。后出现的说法覆盖先前说法。输出 summary。",
             f"已有摘要：{previous_summary or '无'}\n待压缩对话：\n{transcript}",
             feature="assistant",
+            run_name="memory.summarize",
         )
         text = str(data.summary or "").strip()
         # 空输出视为失败并保留旧摘要，防止一次异常模型响应抹掉已有上下文。
@@ -72,6 +73,7 @@ def reflect_memories(
             "kind 只能是 taste/avoid/habit/other。没有值得记的就 write=false。",
             f"用户：{user_text}\n助手：{assistant_text}",
             feature="assistant",
+            run_name="memory.reflect",
         )
     except Exception as exc:  # noqa: BLE001
         # 反思是可选增强，模型或结构校验失败时本轮直接不产记忆。

@@ -65,6 +65,7 @@ class KnowledgeService:
                 _SYSTEM,
                 f"资料片段：\n{context}\n\n用户问题：{payload.question}",
                 feature="knowledge",
+                run_name="knowledge.answer",
             )
         except Exception as exc:  # noqa: BLE001
             raise AppException(f"回答生成失败：{exc}", code=50000, status_code=500) from exc

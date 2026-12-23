@@ -224,6 +224,7 @@ async def classify_write(intent: str, text: str, user_id: int = 0, cache_text: s
             _classify_prompt(),
             f"意图：{intent}\n用户：{text}",
             feature="assistant_write",
+            run_name="write.classify",
         )
         data = parsed.model_dump()
     except Exception:  # noqa: BLE001

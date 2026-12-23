@@ -128,6 +128,7 @@ async def infer_fridge_category(name: str, extracted: str = "") -> str:
             "根据食材名称判断冰箱分类，只输出 category。category 只能是谷薯、蔬果、肉蛋、豆奶、其他。",
             f"食材：{name}",
             feature="assistant_write",
+            run_name="write.fridge_category",
         )
         guessed = _clean_fridge_category(str(data.category or ""))
         if guessed:
@@ -628,6 +629,7 @@ async def llm_extract(intent: str, text: str, catalog: str) -> dict[str, Any]:
             "没说的字段留空。信息不够时把追问写进 ask。不要填写数据库 id。",
             f"今天：{date.today().isoformat()}\n意图：{intent}\n当前数据：{catalog}\n用户：{text}",
             feature="assistant_write",
+            run_name="write.extract",
         )
         return data.model_dump()
     except Exception:  # noqa: BLE001

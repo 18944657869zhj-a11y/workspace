@@ -218,6 +218,7 @@ def build_advice(summary: dict[str, Any]) -> dict[str, Any]:
             f"食材种类 {summary['ingredient_variety']['current']} 种，"
             f"目标 {summary['ingredient_variety']['target']} 种。\n\n资料片段：\n{context}",
             feature="nutrition_advice",
+            run_name="nutrition.advice",
         )
     except Exception as exc:  # noqa: BLE001
         raise AppException(f"建议生成失败：{exc}", code=50000, status_code=500) from exc
@@ -283,6 +284,7 @@ def build_weekly_report(trend_data: dict[str, Any]) -> dict[str, Any]:
             "输出 summary（100 字内）与 next_week_tips（最多 3 条）。",
             f"本周统计：{summary_text}；超标项：{over_items or '无'}；不足项：{under_items or '无'}。",
             feature="nutrition_weekly",
+            run_name="nutrition.weekly_report",
         )
         if ai.summary:
             summary_text = str(ai.summary).strip()

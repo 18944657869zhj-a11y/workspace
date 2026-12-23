@@ -87,6 +87,7 @@ def rewrite_user_turn(history: list[dict[str, Any]], user_text: str) -> str:
             "原话已经完整时 rewritten 填原话，changed=false。",
             f"对话历史：\n{chr(10).join(lines) or '无'}\n当前用户原话：{original}",
             feature="assistant_rewrite",
+            run_name="rewrite.user_turn",
         )
     except Exception:  # noqa: BLE001
         # 重写是可选预处理，失败时必须让原始用户指令继续走主链。

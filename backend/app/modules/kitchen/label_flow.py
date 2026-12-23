@@ -271,6 +271,7 @@ def _explain_node(state: LabelState) -> LabelState:
             f"亮点：{state.get('good_points', [])}\n"
             f"结论：{state['verdict']}（{state['score']}/10）",
             feature="label_explain",
+            run_name="label.explain",
         )
         if data.summary:
             summary = str(data.summary).strip()

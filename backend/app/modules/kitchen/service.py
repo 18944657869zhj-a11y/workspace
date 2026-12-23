@@ -172,7 +172,11 @@ class KitchenService:
             f"换菜要求：{reason or '换个口味'}"
         )
         return invoke_structured(
-            DishReplaceOut, _REPLACE_RULES, user, feature="kitchen_replace"
+            DishReplaceOut,
+            _REPLACE_RULES,
+            user,
+            feature="kitchen_replace",
+            run_name="kitchen.replace_dish",
         ).model_dump()
 
     def stream_cooking_steps(
@@ -237,6 +241,7 @@ class KitchenService:
                 _COOKING_RULES,
                 f"教我做「{dish_name}」。现有食材：{ingredients or '不限'}。",
                 feature="kitchen_cook",
+                run_name="kitchen.cooking_steps",
             ).model_dump()
         except Exception as exc:  # noqa: BLE001
             raise AppException(f"烹饪流程生成失败：{exc}", code=50000, status_code=500) from exc
