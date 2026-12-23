@@ -53,8 +53,6 @@ class Settings(BaseSettings):
     langfuse_base_url: str = "http://localhost:3000"
     # 助手调试开关：开启后推送 step 事件（默认关，观测默认 no-op）
     debug_assistant: bool = False
-    # 图结构回滚开关：False=单 agent 新图（默认），True=旧专科子图图
-    use_legacy_graph: bool = False
     # 单节点内 agent_model ⇄ agent_tools 的最大轮次上限
     agent_max_rounds: int = 6
 

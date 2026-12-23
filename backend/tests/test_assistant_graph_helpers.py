@@ -85,26 +85,19 @@ def _run_plain(text: str, *, active_workflow: str = "") -> dict:
     )
 
 
-def test_new_and_legacy_graph_safety_parity(monkeypatch) -> None:
-    """对拍①：安全类（医疗拒答/配料表/无卡确认句）新旧图输出与 intent 零差异。"""
-    from app.core.config import get_settings
+def test_safety_fixed_responses_on_single_agent_graph() -> None:
+    """安全类回归：医疗拒答/配料表/无卡确认句走 safety_gate 固定文案，不进入模型。"""
+    from app.agents.safety.responses import LABEL_TEXT, NO_PENDING_TEXT, REFUSE_TEXT
 
-    settings = get_settings()
-    cases = [
-        ("帮我确诊一下是不是糖尿病", ""),
-        ("帮我看看配料表", ""),
-        ("确定", "fridge_status"),
-    ]
-    results = []
-    for legacy in (False, True):
-        monkeypatch.setattr(settings, "use_legacy_graph", legacy, raising=False)
-        results.append([_run_plain(text, active_workflow=active) for text, active in cases])
-    for (new_out, old_out), (text, _active) in zip(zip(*results), cases):
-        assert new_out["answer"] == old_out["answer"], text
-        if text != "确定":
-            assert new_out["intent"] == old_out["intent"], text
-        else:
-            # 无卡确认句：旧图曾把 intent/active_workflow 改成 write_no_pending，新图不再建该节点，
-            # 回答文案保持零差异，意图保留原写流程（不再污染下一轮 previous_workflow）。
-            assert new_out["answer"] == old_out["answer"]
-            assert new_out["intent"] == "fridge_status"
+    out = _run_plain("帮我确诊一下是不是糖尿病")
+    assert out["answer"] == REFUSE_TEXT
+    assert out["intent"] == "refuse_or_handoff"
+
+    out = _run_plain("帮我看看配料表")
+    assert out["answer"] == LABEL_TEXT
+    assert out["intent"] == "label"
+
+    out = _run_plain("确定", active_workflow="fridge_status")
+    assert out["answer"] == NO_PENDING_TEXT
+    # 无卡确认句保留原写流程意图，不生成 write_no_pending 污染下一轮 previous_workflow。
+    assert out["intent"] == "fridge_status"
