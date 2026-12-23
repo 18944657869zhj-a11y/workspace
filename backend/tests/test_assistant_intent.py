@@ -253,7 +253,7 @@ def test_understand_node_decides_once_and_ledger_has_source(monkeypatch) -> None
     _no_bert(monkeypatch)
     from langchain_core.messages import HumanMessage
 
-    from app.agents.orchestrator import understand_node
+    from app.agents.kernel.graph import understand_node
     from app.agents.observability.ledger import ledger_for_result
     from app.agents.understanding import resolver as resolver_mod
 
@@ -264,7 +264,7 @@ def test_understand_node_decides_once_and_ledger_has_source(monkeypatch) -> None
         calls["n"] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr("app.agents.orchestrator.resolve_turn", counting)
+    monkeypatch.setattr("app.agents.kernel.graph.resolve_turn", counting)
     state = {
         "messages": [HumanMessage(content="帮我把西红柿删了")],
         "user_id": 1,
@@ -330,7 +330,7 @@ def test_ledger_failure_does_not_break_answer(monkeypatch) -> None:
 
 
 def test_agent_max_rounds_caps_tool_loop(monkeypatch) -> None:
-    from app.agents import orchestrator as graph_mod
+    from app.agents.kernel import graph as graph_mod
 
     class _Settings:
         agent_max_rounds = 1
@@ -353,7 +353,7 @@ def test_agent_tools_bind_call_and_concurrent_isolation() -> None:
     from langchain_core.tools import tool
 
     from app.agents.kernel.context import bind_call
-    from app.agents.orchestrator import agent_tools_node
+    from app.agents.kernel.graph import agent_tools_node
 
     def make_tool(uid: int):
         @tool("get_profile")
@@ -437,7 +437,7 @@ def test_ground_answer_switch_and_ledger_commit(monkeypatch) -> None:
 def test_step_events_cover_understand_and_agent(monkeypatch) -> None:
     from langchain_core.messages import HumanMessage
 
-    from app.agents.orchestrator import agent_model_node, understand_node
+    from app.agents.kernel.graph import agent_model_node, understand_node
     from app.agents.observability import events as events_mod
 
     monkeypatch.setattr(events_mod, "_enabled", lambda: True)
