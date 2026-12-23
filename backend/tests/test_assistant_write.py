@@ -801,7 +801,13 @@ def test_fridge_delete_ask_does_not_become_meal_draft(monkeypatch) -> None:
     async def _no_llm_extract(*_a, **_k):
         return {}
 
-    monkeypatch.setattr("app.agents.writes.flow.llm_extract", _no_llm_extract)
+    # 抽取已拆到 prepare 与 handlers，全部打桩避免单测依赖模型输出。
+    for target in (
+        "app.agents.writes.flow.llm_extract",
+        "app.agents.writes.prepare.llm_extract",
+        "app.agents.writes.handlers.fridge.llm_extract",
+    ):
+        monkeypatch.setattr(target, _no_llm_extract, raising=False)
     engine, db = _db()
     try:
         user = User(username="expired_draft", password_hash="x")

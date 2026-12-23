@@ -24,6 +24,7 @@ from app.agents.safety.responses import LABEL_TEXT, NO_PENDING_TEXT, REFUSE_TEXT
 from app.agents.skills.loader import system_prompt
 from app.agents.skills.prefetch import load_intent_facts
 from app.agents.skills.registry import SKILL_BY_INTENT, tools_for
+from app.agents.observability.spans import annotate, span
 from app.agents.understanding.resolver import IntentDecision, resolve_turn
 from app.agents.writes.policy import write_action  # noqa: F401 - 旧图兼容由 legacy_graph 使用
 from app.agents.writes.flow import last_write_draft
@@ -92,15 +93,25 @@ async def understand_node(state: AssistantState) -> dict[str, Any]:
     previous = str(state.get("active_workflow") or state.get("previous_workflow") or "")
     text = _last_user_text(list(state.get("messages") or []))
     # 意图判定含同步 BERT 推理与模型调用，放到线程里避免堵住事件循环。
-    computed = await asyncio.to_thread(
-        turn_decision,
-        text,
-        forced=state.get("forced_intent"),
-        previous_workflow=previous,
-        user_id=int(state.get("user_id") or 0),
-        session_id=str(state.get("session_id") or ""),
-    )
-    decision = computed.to_dict()
+    with span("assistant.understand") as sp:
+        computed = await asyncio.to_thread(
+            turn_decision,
+            text,
+            forced=state.get("forced_intent"),
+            previous_workflow=previous,
+            user_id=int(state.get("user_id") or 0),
+            session_id=str(state.get("session_id") or ""),
+        )
+        decision = computed.to_dict()
+        annotate(
+            sp,
+            {
+                "intent": decision.get("intent"),
+                "source": decision.get("source"),
+                "confidence": decision.get("confidence"),
+                "degraded": decision.get("degraded"),
+            },
+        )
     intent = str(decision["intent"])
     step("understand", intent=intent, source=str(decision.get("source") or ""))
     bind_call(tools=None, state={**dict(state), "intent": intent, "active_workflow": intent})
@@ -136,12 +147,11 @@ async def prefetch_node(state: AssistantState) -> dict[str, Any]:
     bind_call(state=dict(state), tools=tools)
     spec = SKILL_BY_INTENT.get(intent)
     step("prefetch", intent=intent)
-    out = await load_intent_facts(intent, state, tools)
-    prefetch_meta = {
-        "tools": [step_item.tool for step_item in (spec.prefetch if spec else ())],
-        "ok": True,
-        "ms": 0,
-    }
+    tool_names = [step_item.tool for step_item in (spec.prefetch if spec else ())]
+    with span(f"assistant.prefetch.{intent}", tools=tool_names) as sp:
+        out = await load_intent_facts(intent, state, tools)
+        annotate(sp, {"ok": True})
+    prefetch_meta = {"tools": tool_names, "ok": True, "ms": 0}
     return {**out, "prefetch": prefetch_meta}
 
 
@@ -210,18 +220,23 @@ async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
         guarded = bool((getattr(tool, "metadata", None) or {}).get("guarded")) if tool else False
         step("tool", name=name, guarded=guarded)
         _record_tool(name, guarded)
-        if tool is None:
-            content = json.dumps({"error": f"工具不可用: {name}"}, ensure_ascii=False)
-        else:
-            try:
-                raw = await tool.ainvoke(args)
-                content = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str)
-            except GraphInterrupt:
-                # interrupt 必须冒泡给 LangGraph 暂停保存 checkpoint，不能被吞成错误 ToolMessage。
-                raise
-            except Exception as exc:  # noqa: BLE001
-                _record_metric("tool.error")
-                content = json.dumps({"error": str(exc)}, ensure_ascii=False, default=str)
+        with span(f"assistant.tool.{name or 'unknown'}", guarded=guarded) as sp:
+            ok = True
+            if tool is None:
+                ok = False
+                content = json.dumps({"error": f"工具不可用: {name}"}, ensure_ascii=False)
+            else:
+                try:
+                    raw = await tool.ainvoke(args)
+                    content = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str)
+                except GraphInterrupt:
+                    # interrupt 必须冒泡给 LangGraph 暂停保存 checkpoint，不能被吞成错误 ToolMessage。
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    ok = False
+                    _record_metric("tool.error")
+                    content = json.dumps({"error": str(exc)}, ensure_ascii=False, default=str)
+            annotate(sp, {"ok": ok})
         results.append(ToolMessage(content=content, name=name, tool_call_id=call_id))
         call_log.append({"name": name, "guarded": guarded})
     return {"messages": results, "agent_tool_calls": call_log}
