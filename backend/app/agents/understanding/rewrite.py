@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.agents.memory import is_chitchat
 from app.agents.understanding.boundary import is_label, is_medical
-from app.agents.write_detect import is_bare_ingredient
+from app.agents.writes.policy import is_bare_ingredient
 from app.llm.json import invoke_structured
 
 # 指代与改删动词提示当前句可能依赖前文，但仍要结合领域词和历史判断，不能见词就改写。

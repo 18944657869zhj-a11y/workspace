@@ -14,7 +14,7 @@ from app.agents.memory import is_chitchat
 from app.agents.understanding import classify as classifier
 from app.agents.understanding.boundary import boundary_intent, is_medical
 from app.agents.understanding.classify import INTENTS
-from app.agents.write_detect import (
+from app.agents.writes.policy import (
     fridge_delete_followup,
     is_ack_confirmation,
     is_query_turn,
@@ -86,7 +86,7 @@ def _resolve_from_previous(intent: str, previous_workflow: str, text: str) -> st
     return intent
 
 
-def resolve_turn(
+def _resolve_turn(
     message: str,
     *,
     forced: str | None = None,
@@ -236,3 +236,30 @@ def resolve_turn(
         degraded=degraded,
         degraded_detail=";".join(degraded_detail),
     )
+
+
+def resolve_turn(
+    message: str,
+    *,
+    forced: str | None = None,
+    previous_workflow: str = "",
+    draft: dict[str, Any] | None = None,
+) -> IntentDecision:
+    """唯一意图判定入口（含指标采集：次数/来源/耗时/降级，失败静默忽略）。"""
+    import time
+
+    started = time.perf_counter()
+    decision = _resolve_turn(
+        message, forced=forced, previous_workflow=previous_workflow, draft=draft
+    )
+    try:
+        from app.agents.observability import metrics
+
+        metrics.record("intent.decisions")
+        metrics.record(f"intent.source.{decision.source}")
+        if decision.degraded:
+            metrics.record("intent.degraded")
+        metrics.record_ms("intent.ms", (time.perf_counter() - started) * 1000)
+    except Exception:  # noqa: BLE001
+        pass
+    return decision

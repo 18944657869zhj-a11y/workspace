@@ -6,7 +6,7 @@ from typing import Any
 
 from langchain_core.messages import SystemMessage, ToolMessage
 
-from app.agents.write_detect import is_write_turn
+from app.agents.writes.policy import is_write_turn
 
 
 def buffer_write_turn(decision: dict[str, Any] | None, text: str) -> bool:

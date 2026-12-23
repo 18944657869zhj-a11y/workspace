@@ -24,8 +24,8 @@ from app.agents.runtime import last_user_text
 from app.agents.safety.responses import LABEL_TEXT, NO_PENDING_TEXT, REFUSE_TEXT
 from app.agents.specialist import get_chat_model
 from app.agents.understanding.classify import INTENTS
-from app.agents.write_detect import write_action
-from app.agents.write_flow import run_write
+from app.agents.writes.policy import write_action
+from app.agents.writes.flow import run_write
 from app.agents.writes.contract import WRITE_TOOLS
 from app.agents.writes.policy import is_ack_confirmation
 

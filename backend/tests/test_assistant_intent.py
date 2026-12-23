@@ -372,6 +372,18 @@ def test_agent_tools_bind_call_and_concurrent_isolation() -> None:
     assert second == {"uid": 2, "state_uid": 2}
 
 
+def test_metrics_record_intent_decisions(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    from app.agents.observability import metrics
+
+    metrics.reset()
+    resolve_turn("冰箱里有什么临时的")
+    snap = metrics.snapshot()
+    assert snap["counters"].get("intent.decisions", 0) >= 1
+    assert any(name.startswith("intent.source.") for name in snap["counters"])
+    assert snap["avg_ms"].get("intent.ms", 0) >= 0
+
+
 def test_step_events_cover_understand_and_agent(monkeypatch) -> None:
     from langchain_core.messages import HumanMessage
 

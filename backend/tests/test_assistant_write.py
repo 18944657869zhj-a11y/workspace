@@ -199,7 +199,7 @@ def test_prepare_delete_and_approve_writes_real_id(monkeypatch) -> None:
             captured["payload"] = payload
             return {"decisions": [{"type": "approve"}]}
 
-        monkeypatch.setattr("app.agents.write_flow.interrupt", fake_interrupt)
+        monkeypatch.setattr("app.agents.writes.flow.interrupt", fake_interrupt)
         out = asyncio.run(
             run_write(
                 {
@@ -241,7 +241,7 @@ def test_reject_does_not_delete_meal(monkeypatch) -> None:
         def fake_interrupt(_payload):
             return {"decisions": [{"type": "reject"}]}
 
-        monkeypatch.setattr("app.agents.write_flow.interrupt", fake_interrupt)
+        monkeypatch.setattr("app.agents.writes.flow.interrupt", fake_interrupt)
         out = asyncio.run(
             run_write(
                 {
@@ -531,7 +531,7 @@ def test_claimed_write_guard_requires_committed_marker() -> None:
 def test_invoke_guarded_write_passes_committed_json(monkeypatch) -> None:
     import json
 
-    from app.agents import write_flow
+    from app.agents.writes import flow as write_flow
 
     async def fake_commit(state, tools):
         return write_flow._done("delete_meal", {"success": True, "meal_id": 5}, "已按确认删除这餐。")
@@ -539,11 +539,11 @@ def test_invoke_guarded_write_passes_committed_json(monkeypatch) -> None:
     async def fake_cancel(state, tools):
         return write_flow._halt("已取消这项修改。")
 
-    monkeypatch.setattr("app.agents.write_flow.run_write", fake_commit)
+    monkeypatch.setattr("app.agents.writes.flow.run_write", fake_commit)
     data = json.loads(asyncio.run(write_flow.invoke_guarded_write("delete_meal", {"user_id": 1}, [])))
     assert data["committed"] is True
     assert data["name"] == "delete_meal"
-    monkeypatch.setattr("app.agents.write_flow.run_write", fake_cancel)
+    monkeypatch.setattr("app.agents.writes.flow.run_write", fake_cancel)
     data = json.loads(asyncio.run(write_flow.invoke_guarded_write("delete_meal", {"user_id": 1}, [])))
     assert data["committed"] is False
     assert "已取消" in data["message"]
@@ -723,7 +723,7 @@ def test_approve_deletes_only_expired_items(monkeypatch) -> None:
         def fake_interrupt(payload):
             return {"decisions": [{"type": "approve"} for _ in payload["action_requests"]]}
 
-        monkeypatch.setattr("app.agents.write_flow.interrupt", fake_interrupt)
+        monkeypatch.setattr("app.agents.writes.flow.interrupt", fake_interrupt)
         out = asyncio.run(
             run_write(
                 {
@@ -801,7 +801,7 @@ def test_fridge_delete_ask_does_not_become_meal_draft(monkeypatch) -> None:
     async def _no_llm_extract(*_a, **_k):
         return {}
 
-    monkeypatch.setattr("app.agents.write_flow.llm_extract", _no_llm_extract)
+    monkeypatch.setattr("app.agents.writes.flow.llm_extract", _no_llm_extract)
     engine, db = _db()
     try:
         user = User(username="expired_draft", password_hash="x")
@@ -985,6 +985,45 @@ def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
         assert "西红柿" in left
         guard = out["meta"]["decision"]["guard"]
         assert guard["claimed_without_commit"] is True
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_write_payload_does_not_override_delete_count(monkeypatch) -> None:
+    """回归：模型给的 payload 常带库存数量（如「2个」），不得污染删除件数解析导致不弹卡。"""
+    engine, db = _db()
+    try:
+        user = User(username="payload_del", password_hash="x")
+        db.add(user)
+        db.flush()
+        tomato = FridgeItem(user_id=user.id, name="西红柿", quantity="2个", category="蔬果")
+        db.add(tomato)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        captured: dict = {}
+
+        def fake_interrupt(payload):
+            captured["payload"] = payload
+            return {"decisions": [{"type": "reject"}]}
+
+        monkeypatch.setattr("app.agents.writes.flow.interrupt", fake_interrupt)
+        asyncio.run(
+            run_write(
+                {
+                    "user_id": user.id,
+                    "session_id": "payload-del",
+                    "intent": "fridge_status",
+                    "messages": [HumanMessage(content="帮我把西红柿删了")],
+                    "forced_write_action": "delete_fridge_item",
+                    "write_payload": "删除西红柿（id=1，2个，冷藏）",
+                },
+                tools,
+            )
+        )
+        req = captured["payload"]["action_requests"][0]
+        assert req["name"] == "delete_fridge_item"
+        assert req["args"]["item_id"] == tomato.id
     finally:
         db.close()
         engine.dispose()

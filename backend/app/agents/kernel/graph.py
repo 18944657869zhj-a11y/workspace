@@ -25,8 +25,8 @@ from app.agents.skills.loader import system_prompt
 from app.agents.skills.prefetch import load_intent_facts
 from app.agents.skills.registry import SKILL_BY_INTENT, tools_for
 from app.agents.understanding.resolver import IntentDecision, resolve_turn
-from app.agents.write_detect import write_action  # noqa: F401 - 旧图兼容由 legacy_graph 使用
-from app.agents.write_flow import last_write_draft
+from app.agents.writes.policy import write_action  # noqa: F401 - 旧图兼容由 legacy_graph 使用
+from app.agents.writes.flow import last_write_draft
 from app.agents.writes.contract import WRITE_FLOWS
 from app.agents.writes.policy import is_ack_confirmation
 from app.core.config import get_settings
@@ -175,6 +175,21 @@ async def agent_model_node(state: AssistantState) -> dict[str, Any]:
     }
 
 
+def _record_metric(name: str, value: int = 1) -> None:
+    try:
+        from app.agents.observability import metrics
+
+        metrics.record(name, value)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_tool(name: str, guarded: bool) -> None:
+    _record_metric(f"tool.hit.{name or 'unknown'}")
+    if guarded:
+        _record_metric("tool.guarded")
+
+
 async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
     """工具节点：入口硬性刷新本轮 state/tools，逐个执行 tool_call 并生成 ToolMessage。"""
     tools = current_tools_list()
@@ -194,6 +209,7 @@ async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
         tool = allowed.get(name)
         guarded = bool((getattr(tool, "metadata", None) or {}).get("guarded")) if tool else False
         step("tool", name=name, guarded=guarded)
+        _record_tool(name, guarded)
         if tool is None:
             content = json.dumps({"error": f"工具不可用: {name}"}, ensure_ascii=False)
         else:
@@ -204,6 +220,7 @@ async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
                 # interrupt 必须冒泡给 LangGraph 暂停保存 checkpoint，不能被吞成错误 ToolMessage。
                 raise
             except Exception as exc:  # noqa: BLE001
+                _record_metric("tool.error")
                 content = json.dumps({"error": str(exc)}, ensure_ascii=False, default=str)
         results.append(ToolMessage(content=content, name=name, tool_call_id=call_id))
         call_log.append({"name": name, "guarded": guarded})

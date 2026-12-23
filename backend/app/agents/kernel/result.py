@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -11,6 +12,8 @@ from langchain_core.messages import AIMessage, ToolMessage
 from app.agents.observability.ledger import ledger_for_result
 from app.agents.safety.verifier import ground_answer
 from app.agents.writes.contract import WRITE_TOOLS
+
+logger = logging.getLogger("assistant.turn")
 
 # 完成态措辞：只有真的调用了写工具才允许出现，否则是模型自报成功。
 _COMPLETION_CLAIM = re.compile(
@@ -115,6 +118,28 @@ def result_payload(
         decision = {}
     if decision:
         meta = {**meta, "decision": decision}
+    # 结构化日志（账本写入点 2）+ 轻量指标；任何失败都吞掉。
+    try:
+        from app.agents.observability import metrics
+
+        if claimed:
+            metrics.record("guard.claimed_without_commit")
+        if prelude_leaked:
+            metrics.record("guard.prelude_leaked")
+        summary = {
+            "trace_id": (decision or {}).get("trace_id", ""),
+            "user_id": result.get("user_id"),
+            "session_id": result.get("session_id"),
+            "intent": (decision or {}).get("intent", {}).get("value", ""),
+            "source": (decision or {}).get("intent", {}).get("source", ""),
+            "degraded": (decision or {}).get("degraded", {}).get("flag", False),
+            "agent": (decision or {}).get("agent", {}),
+            "guard": (decision or {}).get("guard", {}),
+            "answer_len": len(grounded or ""),
+        }
+        logger.info("assistant_turn %s", json.dumps(summary, ensure_ascii=False, default=str))
+    except Exception:  # noqa: BLE001
+        pass
     return {
         # ground_answer 只做风险提示，不替换业务工具的真实数据或重新计算营养。
         "answer": grounded,
