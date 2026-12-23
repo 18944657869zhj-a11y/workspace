@@ -24,7 +24,7 @@ from app.agents.safety.responses import LABEL_TEXT, NO_PENDING_TEXT, REFUSE_TEXT
 from app.agents.skills.loader import system_prompt
 from app.agents.skills.prefetch import load_intent_facts
 from app.agents.skills.registry import SKILL_BY_INTENT, tools_for
-from app.agents.observability.spans import annotate, span
+from app.agents.observability.spans import annotate, span, trace_parent_from_config
 from app.agents.understanding.resolver import IntentDecision, resolve_turn
 from app.agents.writes.flow import last_write_draft
 from app.agents.writes.contract import WRITE_FLOWS
@@ -83,6 +83,19 @@ def turn_intent(
     ).intent
 
 
+def _with_trace_parent(fn):
+    """节点入口：把当前 LangGraph 节点 span 的 OTel context 挂到上下文，供节点内手工 span 作父级。"""
+
+    async def wrapper(state, config=None):
+        with trace_parent_from_config(config):
+            return await fn(state)
+
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
+@_with_trace_parent
 async def understand_node(state: AssistantState) -> dict[str, Any]:
     """理解入口：全图唯一一次意图判定，结果写入 state.intent_decision 供下游只读。"""
     previous = str(state.get("active_workflow") or state.get("previous_workflow") or "")
@@ -117,6 +130,7 @@ async def understand_node(state: AssistantState) -> dict[str, Any]:
     }
 
 
+@_with_trace_parent
 async def safety_gate_node(state: AssistantState) -> Command:
     """安全闸门：固定响应（医疗拒答/配料表/无卡确认句）不进入模型，其余放行。"""
     intent = str(state.get("intent") or "")
@@ -133,6 +147,7 @@ async def safety_gate_node(state: AssistantState) -> Command:
     return Command(goto="agent_model")
 
 
+@_with_trace_parent
 async def prefetch_node(state: AssistantState) -> dict[str, Any]:
     """声明式预取：按技能注册表取本轮事实，结果并入共享 messages。"""
     intent = str(state.get("intent") or "")
@@ -154,6 +169,7 @@ async def prefetch_node(state: AssistantState) -> dict[str, Any]:
     return {**out, "prefetch": prefetch_meta}
 
 
+@_with_trace_parent
 async def agent_model_node(state: AssistantState) -> dict[str, Any]:
     """单 agent 模型节点：按 intent 取技能 prompt 与工具白名单，现取本轮工具后 bind_tools。"""
     intent = str(state.get("intent") or "")
@@ -204,6 +220,7 @@ def _record_tool(name: str, guarded: bool) -> None:
         _record_metric("tool.guarded")
 
 
+@_with_trace_parent
 async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
     """工具节点：入口硬性刷新本轮 state/tools，逐个执行 tool_call 并生成 ToolMessage。"""
     tools = current_tools_list()

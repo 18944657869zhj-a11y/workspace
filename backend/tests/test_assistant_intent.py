@@ -562,3 +562,37 @@ def test_iter_with_debug_stream_scope() -> None:
 
     assert asyncio.run(collect(gen())) == [True]
     assert not events.is_debug()
+
+
+def test_graph_nodes_bind_trace_parent_context() -> None:
+    import inspect
+
+    from opentelemetry.trace import NonRecordingSpan, SpanContext
+
+    from app.agents.kernel import graph
+    from app.agents.observability import spans
+
+    # 节点 wrapper 暴露 config 形参，LangGraph 才会传入当前节点 RunnableConfig
+    for node in (graph.understand_node, graph.prefetch_node, graph.agent_model_node, graph.agent_tools_node):
+        assert "config" in inspect.signature(node).parameters
+
+    node_span = NonRecordingSpan(SpanContext(trace_id=1, span_id=2, is_remote=False))
+
+    class _Obs:
+        _otel_span = node_span
+
+    class _Handler:
+        _runs = {"rid": _Obs()}
+
+    class _Callbacks:
+        parent_run_id = "rid"
+        handlers = [_Handler()]
+
+    cfg = {"callbacks": _Callbacks()}
+    assert spans.current_trace_parent() is None
+    with spans.trace_parent_from_config(cfg):
+        assert spans.current_trace_parent() is not None
+    assert spans.current_trace_parent() is None
+    # 无 Langfuse 配置/无回调时安全空跑
+    with spans.trace_parent_from_config({}):
+        assert spans.current_trace_parent() is None
