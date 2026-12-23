@@ -128,6 +128,26 @@ def test_draft_pullback_when_model_drifts_to_guide(monkeypatch) -> None:
     assert decision.source == "sticky"
 
 
+def test_draft_pullback_from_nutrition_only_for_non_nutrition_followup(monkeypatch) -> None:
+    _no_bert(monkeypatch)
+    monkeypatch.setattr(
+        "app.agents.understanding.classify.classify",
+        lambda *a, **k: RouteResult(intent="nutrition", reason="drift"),
+    )
+    # 记餐克重追问：qwen 误判成 nutrition，但文本没有营养查询词，应被草稿拉回记餐
+    decision = resolve_turn(
+        "你不知道多少克吗", previous_workflow="meals", draft={"action": "log_meal"}
+    )
+    assert decision.intent == "meals"
+    assert decision.source == "sticky"
+    assert decision.reason == "draft_pullback:log_meal"
+    # 真正问营养/热量：保留 nutrition，不被草稿吞掉
+    decision = resolve_turn(
+        "今天热量够不够", previous_workflow="meals", draft={"action": "log_meal"}
+    )
+    assert decision.intent == "nutrition"
+
+
 def test_write_hint_from_classifier_is_sanitized(monkeypatch) -> None:
     _no_bert(monkeypatch)
     monkeypatch.setattr(

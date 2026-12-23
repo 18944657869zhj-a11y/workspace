@@ -55,6 +55,8 @@ _DRAFT_INTENT = {
 
 # 写草稿只在模型判成这些非写意图时才纠偏回草稿专科（明确查询或明确写动作不纠偏）。
 _DRAFT_PULLBACK = frozenset({"guide", "chitchat", "refuse_or_handoff"})
+# 营养类专属词：文本明确在问营养/热量/摄入时，才保留 nutrition，不被记餐草稿拉回。
+_NUTRITION_QUERY = re.compile(r"(热量|营养|周报|四季周记|季周记|趋势|汇总|摄入|达成率|蛋白|脂肪|碳水|千卡|kcal|营养素)")
 
 
 @dataclass(frozen=True)
@@ -213,7 +215,11 @@ def _resolve_turn(
 
     # 6) 草稿黏性（模型已判完之后）：未完成写草稿+非查询句+模型判成非写意图时拉回草稿专科。
     draft_intent = _DRAFT_INTENT.get(draft_action, "")
-    if draft_intent and not is_query_turn(text) and intent in _DRAFT_PULLBACK:
+    # 模型把追问克重/续答误判成 nutrition 时也拉回草稿专科；但文本明确问营养/热量/周报时保留 nutrition。
+    pullable = intent in _DRAFT_PULLBACK or (
+        intent == "nutrition" and not _NUTRITION_QUERY.search(text)
+    )
+    if draft_intent and not is_query_turn(text) and pullable:
         return IntentDecision(
             intent=draft_intent,
             source="sticky",
