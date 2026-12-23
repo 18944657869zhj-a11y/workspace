@@ -57,6 +57,10 @@ _DRAFT_INTENT = {
 _DRAFT_PULLBACK = frozenset({"guide", "chitchat", "refuse_or_handoff"})
 # 营养类专属词：文本明确在问营养/热量/摄入时，才保留 nutrition，不被记餐草稿拉回。
 _NUTRITION_QUERY = re.compile(r"(热量|营养|周报|四季周记|季周记|趋势|汇总|摄入|达成率|蛋白|脂肪|碳水|千卡|kcal|营养素)")
+# BERT 高置信短路阈值：达到该阈值且预测类别稳定时，不再调用 qwen1.5b 参与分类。
+BERT_SHORTCUT_CONFIDENCE = 0.9
+# 黄金集实测这三类在高置信下仍会误判（profile→guide、meals→nutrition/meal_plan），保留 qwen+仲裁复核。
+_BERT_SHORTCUT_SKIP_INTENTS = frozenset({"guide", "meal_plan", "nutrition"})
 
 
 @dataclass(frozen=True)
@@ -142,72 +146,84 @@ def _resolve_turn(
         ):
             bert_pred = (str(pred["intent"]), float(pred.get("confidence") or 0))
 
-    # 4) qwen1.5b 结构化分类（feature=assistant → get_fast_chat_model）；失败先看 BERT 先验，再回落主模型。
+    # 4) BERT 高置信短路：≥0.9 且预测类别稳定时直接采信，不再调用 qwen1.5b 分类；
+    #    命中跳过集合（guide/meal_plan/nutrition）时仍走 qwen 共识/仲裁复核。
     confidence: float | None = None
-    try:
-        result = classifier.classify(
-            text, previous_workflow=previous_workflow, draft_action=draft_action, fast=True
-        )
-        intent, source, reason = str(result.intent), "qwen", str(result.reason or "")
-    except Exception:  # noqa: BLE001
-        degraded = True
-        degraded_detail.append("qwen_failed")
-        if bert_pred is not None:
-            intent, source, reason = bert_pred[0], "bert", "bert_prior_qwen_failed"
-            confidence = bert_pred[1]
-        else:
-            try:
-                result = classifier.classify(
-                    text, previous_workflow=previous_workflow, draft_action=draft_action, fast=False
-                )
-                intent, source, reason = str(result.intent), "llm", str(result.reason or "")
-            except Exception:  # noqa: BLE001
-                degraded_detail.append("llm_failed")
-                return IntentDecision(
-                    intent="chitchat",
-                    source="fallback",
-                    reason="model_unavailable_fallback_chitchat",
-                    degraded=True,
-                    degraded_detail=";".join(degraded_detail),
-                )
+    bert_shortcut = bool(
+        bert_pred
+        and bert_pred[1] >= BERT_SHORTCUT_CONFIDENCE
+        and bert_pred[0] not in _BERT_SHORTCUT_SKIP_INTENTS
+    )
+    if bert_shortcut and bert_pred is not None:
+        intent, source, reason = bert_pred[0], "bert", "bert_high_confidence_skip_qwen"
+        confidence = bert_pred[1]
+    else:
+        # qwen1.5b 结构化分类（feature=assistant → get_fast_chat_model）；失败先看 BERT 先验，再回落主模型。
+        try:
+            result = classifier.classify(
+                text, previous_workflow=previous_workflow, draft_action=draft_action, fast=True
+            )
+            intent, source, reason = str(result.intent), "qwen", str(result.reason or "")
+        except Exception:  # noqa: BLE001
+            degraded = True
+            degraded_detail.append("qwen_failed")
+            if bert_pred is not None:
+                intent, source, reason = bert_pred[0], "bert", "bert_prior_qwen_failed"
+                confidence = bert_pred[1]
+            else:
+                try:
+                    result = classifier.classify(
+                        text, previous_workflow=previous_workflow, draft_action=draft_action, fast=False
+                    )
+                    intent, source, reason = str(result.intent), "llm", str(result.reason or "")
+                except Exception:  # noqa: BLE001
+                    degraded_detail.append("llm_failed")
+                    return IntentDecision(
+                        intent="chitchat",
+                        source="fallback",
+                        reason="model_unavailable_fallback_chitchat",
+                        degraded=True,
+                        degraded_detail=";".join(degraded_detail),
+                    )
 
-    if intent not in INTENTS:
-        # 模型绕过了类型约束也不允许未知节点名进入路由；降级到固定兜底。
-        return IntentDecision(
-            intent="chitchat",
-            source="fallback",
-            reason="invalid_intent_fallback",
-            degraded=True,
-            degraded_detail=";".join([*degraded_detail, "invalid_intent"]),
-        )
+        if intent not in INTENTS:
+            # 模型绕过了类型约束也不允许未知节点名进入路由；降级到固定兜底。
+            return IntentDecision(
+                intent="chitchat",
+                source="fallback",
+                reason="invalid_intent_fallback",
+                degraded=True,
+                degraded_detail=";".join([*degraded_detail, "invalid_intent"]),
+            )
 
-    # 4b) BERT 与 qwen 一致性校验：一致采信为共识；不一致由主模型仲裁，仲裁失败保留 qwen。
-    if bert_pred is not None and source == "qwen":
-        bert_intent, bert_conf = bert_pred
-        if bert_intent == intent:
-            source, reason, confidence = "bert", "consensus_bert_qwen", bert_conf
-        else:
-            qwen_intent = intent
-            try:
-                arbiter = classifier.classify(
-                    text, previous_workflow=previous_workflow, draft_action=draft_action, fast=False
-                )
-                arbiter_intent = str(arbiter.intent)
-                if arbiter_intent in INTENTS:
-                    intent, source, confidence = arbiter_intent, "llm", None
-                    reason = f"arbitrate dispute bert={bert_intent} qwen={qwen_intent}"
-                else:
+        # 4b) BERT 与 qwen 一致性校验：一致采信为共识；不一致由主模型仲裁，仲裁失败保留 qwen。
+        if bert_pred is not None and source == "qwen":
+            bert_intent, bert_conf = bert_pred
+            if bert_intent == intent:
+                source, reason, confidence = "bert", "consensus_bert_qwen", bert_conf
+            else:
+                qwen_intent = intent
+                try:
+                    arbiter = classifier.classify(
+                        text, previous_workflow=previous_workflow, draft_action=draft_action, fast=False
+                    )
+                    arbiter_intent = str(arbiter.intent)
+                    if arbiter_intent in INTENTS:
+                        intent, source, confidence = arbiter_intent, "llm", None
+                        reason = f"arbitrate dispute bert={bert_intent} qwen={qwen_intent}"
+                    else:
+                        degraded = True
+                        degraded_detail.append("arbiter_invalid")
+                except Exception:  # noqa: BLE001
                     degraded = True
-                    degraded_detail.append("arbiter_invalid")
-            except Exception:  # noqa: BLE001
-                degraded = True
-                degraded_detail.append("arbiter_failed")
+                    degraded_detail.append("arbiter_failed")
 
     intent = _resolve_from_previous(intent, previous_workflow, text)
 
-    # 5) 写轮提示：仅写流程意图才追加一次小模型调用；失败静默回退到 is_write_turn 兜底。
+    # 5) 写轮提示：仅写流程意图才追加一次小模型调用；BERT 短路轮不再调 qwen1.5b，
+    #    由 is_write_turn 规则兜底缓冲判定；其余情况失败也静默回退。
     write_hint = ""
-    if intent in WRITE_FLOWS:
+    if intent in WRITE_FLOWS and not bert_shortcut:
         try:
             write_hint = _sanitize_write_hint(classifier.classify_write_hint(text, intent=intent))
         except Exception:  # noqa: BLE001

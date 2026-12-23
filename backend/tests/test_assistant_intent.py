@@ -188,7 +188,7 @@ def test_bert_qwen_consensus_and_dispute_arbitration(monkeypatch) -> None:
     # 一致：采信共识，source=bert 并带上 BERT 置信度
     monkeypatch.setattr(
         "app.agents.understanding.resolver.predict_intent",
-        lambda text: {"intent": "fridge_status", "confidence": 0.93, "source": "bert"},
+        lambda text: {"intent": "fridge_status", "confidence": 0.88, "source": "bert"},
     )
     monkeypatch.setattr(
         "app.agents.understanding.classify.classify",
@@ -197,7 +197,7 @@ def test_bert_qwen_consensus_and_dispute_arbitration(monkeypatch) -> None:
     decision = resolve_turn("冰箱里有什么临期的")
     assert decision.source == "bert"
     assert decision.reason == "consensus_bert_qwen"
-    assert decision.confidence == 0.93
+    assert decision.confidence == 0.88
 
     # 不一致：主模型仲裁（fast=False），保留 qwen 结果作为参考
     seen: list[bool] = []
@@ -235,7 +235,7 @@ def test_qwen_failed_uses_bert_prior(monkeypatch) -> None:
     monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: {"stub": True})
     monkeypatch.setattr(
         "app.agents.understanding.resolver.predict_intent",
-        lambda text: {"intent": "fridge_status", "confidence": 0.95, "source": "bert"},
+        lambda text: {"intent": "fridge_status", "confidence": 0.88, "source": "bert"},
     )
 
     def boom(*_a, **_k):
@@ -596,3 +596,40 @@ def test_graph_nodes_bind_trace_parent_context() -> None:
     # 无 Langfuse 配置/无回调时安全空跑
     with spans.trace_parent_from_config({}):
         assert spans.current_trace_parent() is None
+
+
+def test_bert_high_confidence_shortcut_skips_qwen(monkeypatch) -> None:
+    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: {"stub": True})
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.predict_intent",
+        lambda text: {"intent": "fridge_status", "confidence": 0.93, "source": "bert"},
+    )
+
+    def must_not_call(*_a, **_k):
+        raise AssertionError("BERT >= 0.9 时不应再调用 qwen1.5b")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", must_not_call)
+    monkeypatch.setattr("app.agents.understanding.classify.classify_write_hint", must_not_call)
+    decision = resolve_turn("冰箱里有什么快过期的")
+    assert decision.intent == "fridge_status"
+    assert decision.source == "bert"
+    assert decision.reason == "bert_high_confidence_skip_qwen"
+    assert decision.confidence == 0.93
+    assert decision.write_hint == ""
+
+    # guide/meal_plan/nutrition 在黄金集高置信仍会误判，保留 qwen 共识复核
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.predict_intent",
+        lambda text: {"intent": "nutrition", "confidence": 0.99, "source": "bert"},
+    )
+    seen: list[bool] = []
+
+    def clf(text, *, previous_workflow="", draft_action="", fast=True):
+        seen.append(fast)
+        return RouteResult(intent="nutrition", reason="q")
+
+    monkeypatch.setattr("app.agents.understanding.classify.classify", clf)
+    decision = resolve_turn("今天热量够不够")
+    assert seen == [True]
+    assert decision.source == "bert"
+    assert decision.reason == "consensus_bert_qwen"
