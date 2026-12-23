@@ -37,7 +37,7 @@ def _ensure_engine() -> tuple[Engine, sessionmaker[Session]]:
 
 
 def init_db() -> None:
-    """建表（幂等），并把旧 user_memories 数据一次性迁入新 assistant_memories 表。
+    """建表（幂等），并清理旧版 user_memories 遗留表（必要时先迁数据再删表）。
 
     ponytail: 用 create_all 代替 alembic；表结构稳定、需要可回溯迁移时再引入。
     """
@@ -45,11 +45,11 @@ def init_db() -> None:
 
     engine, _ = _ensure_engine()
     Base.metadata.create_all(engine)
-    _migrate_legacy_memories(engine)
+    _cleanup_legacy_memories(engine)
 
 
-def _migrate_legacy_memories(engine: Engine) -> None:
-    """旧版按 (user_id, kind) 单条记忆 → 新有界双通道条目表；失败只告警，不阻断启动。"""
+def _cleanup_legacy_memories(engine: Engine) -> None:
+    """旧 user_memories 若存在：新表为空时先迁入，然后删除旧表；失败只告警不阻断启动。"""
     try:
         from sqlalchemy import inspect, text
 
@@ -58,24 +58,28 @@ def _migrate_legacy_memories(engine: Engine) -> None:
             return
         with engine.begin() as conn:
             count = conn.execute(text("SELECT COUNT(*) FROM assistant_memories")).scalar() or 0
-            if count:
-                return
-            # 旧 kind taste/avoid 归入用户偏好通道，其余归入 Agent 笔记通道。
-            conn.execute(
-                text(
-                    "INSERT INTO assistant_memories "
-                    "(user_id, target, kind, content, source_session_id, status, "
-                    "is_deleted, deleted_at, created_by, updated_by, created_at, updated_at) "
-                    "SELECT user_id, "
-                    "CASE WHEN kind IN ('taste', 'avoid') THEN 'user' ELSE 'memory' END, "
-                    "kind, content, source_session_id, status, is_deleted, deleted_at, "
-                    "created_by, updated_by, created_at, updated_at FROM user_memories"
+            if not count:
+                # 旧 kind taste/avoid 归入用户偏好通道，其余归入 Agent 笔记通道。
+                # 旧行缺审计时间时补当前时间，避免新表 NOT NULL 导致迁移失败。
+                conn.execute(
+                    text(
+                        "INSERT INTO assistant_memories "
+                        "(user_id, target, kind, content, source_session_id, status, "
+                        "is_deleted, deleted_at, created_by, updated_by, created_at, updated_at) "
+                        "SELECT user_id, "
+                        "CASE WHEN kind IN ('taste', 'avoid') THEN 'user' ELSE 'memory' END, "
+                        "COALESCE(kind, 'other'), COALESCE(content, ''), COALESCE(source_session_id, ''), "
+                        "COALESCE(status, 'active'), COALESCE(is_deleted, 0), deleted_at, "
+                        "created_by, updated_by, COALESCE(created_at, CURRENT_TIMESTAMP), "
+                        "COALESCE(updated_at, CURRENT_TIMESTAMP) FROM user_memories"
+                    )
                 )
-            )
+            # 数据安全迁入（或新表已有数据）后删除旧表，避免遗留双表混淆。
+            conn.execute(text("DROP TABLE IF EXISTS user_memories"))
     except Exception as exc:  # noqa: BLE001
         import logging
 
-        logging.getLogger("db").warning("旧长期记忆迁移跳过：%s", exc)
+        logging.getLogger("db").warning("旧长期记忆表清理跳过：%s", exc)
 
 
 @contextmanager

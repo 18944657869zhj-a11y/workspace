@@ -254,3 +254,37 @@ def test_manage_memory_tool_and_skill_whitelist() -> None:
     finally:
         db.close()
         engine.dispose()
+
+
+def test_init_db_migrates_and_drops_legacy_user_memories() -> None:
+    from sqlalchemy import inspect, text
+
+    from app.infra.db import _cleanup_legacy_memories
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE user_memories ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind VARCHAR(40), "
+                "content VARCHAR(255), source_session_id VARCHAR(36), status VARCHAR(20), "
+                "created_at DATETIME, updated_at DATETIME, created_by INTEGER, updated_by INTEGER, "
+                "is_deleted BOOLEAN DEFAULT 0, deleted_at DATETIME)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO user_memories (user_id, kind, content, source_session_id, status, is_deleted) "
+                "VALUES (7, 'taste', '喜欢清淡', 's1', 'active', 0), "
+                "(7, 'habit', '习惯早睡', 's1', 'active', 0)"
+            )
+        )
+    _cleanup_legacy_memories(engine)
+    assert "user_memories" not in inspect(engine).get_table_names()
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT user_id, target, kind, content FROM assistant_memories ORDER BY kind")
+        ).all()
+    assert [(r[1], r[2], r[3]) for r in rows] == [("memory", "habit", "习惯早睡"), ("user", "taste", "喜欢清淡")]
+    engine.dispose()
