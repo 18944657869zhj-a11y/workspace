@@ -12,8 +12,8 @@ from typing import Any
 
 logger = logging.getLogger("assistant.intent")
 
-# 文件在 backend/app/agents/understanding/ 下，向上 4 层才是 backend/。
-_ROOT = Path(__file__).resolve().parents[4] / "training" / "intent"
+# 文件在 backend/app/agents/understanding/ 下：parents[3]=backend/，训练产物在 backend/training/intent。
+_ROOT = Path(__file__).resolve().parents[3] / "training" / "intent"
 # 模型与标签映射都放在 backend/training/intent，运行时不从网络下载，也不要求训练目录进入图状态。
 _MODEL_DIR = _ROOT / "saved_model"
 _MAP_FILE = _ROOT / "data" / "label_mapping.json"
