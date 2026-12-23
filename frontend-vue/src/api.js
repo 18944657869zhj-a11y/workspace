@@ -402,6 +402,23 @@ export async function deleteAssistantSession(sessionId) {
 }
 
 // ==================== 冰箱 ====================
+// ==================== 长期记忆管理 ====================
+export async function loadMemories() {
+  return get('/assistant/memories')
+}
+
+export async function createMemory(payload) {
+  return post('/assistant/memories', payload)
+}
+
+export async function updateMemory(memoryId, payload) {
+  return put(`/assistant/memories/${memoryId}`, payload)
+}
+
+export async function deleteMemory(memoryId) {
+  return del(`/assistant/memories/${memoryId}`)
+}
+
 export async function loadFridge() {
   const d = await safeJson(`${API_BASE}/fridge/ingredients`)
   const data = d?.code === 0 ? d.data : { items: [], counts: {} }

@@ -37,7 +37,7 @@ def _ensure_engine() -> tuple[Engine, sessionmaker[Session]]:
 
 
 def init_db() -> None:
-    """建表（幂等）。
+    """建表（幂等），并把旧 user_memories 数据一次性迁入新 assistant_memories 表。
 
     ponytail: 用 create_all 代替 alembic；表结构稳定、需要可回溯迁移时再引入。
     """
@@ -45,6 +45,37 @@ def init_db() -> None:
 
     engine, _ = _ensure_engine()
     Base.metadata.create_all(engine)
+    _migrate_legacy_memories(engine)
+
+
+def _migrate_legacy_memories(engine: Engine) -> None:
+    """旧版按 (user_id, kind) 单条记忆 → 新有界双通道条目表；失败只告警，不阻断启动。"""
+    try:
+        from sqlalchemy import inspect, text
+
+        names = set(inspect(engine).get_table_names())
+        if "user_memories" not in names or "assistant_memories" not in names:
+            return
+        with engine.begin() as conn:
+            count = conn.execute(text("SELECT COUNT(*) FROM assistant_memories")).scalar() or 0
+            if count:
+                return
+            # 旧 kind taste/avoid 归入用户偏好通道，其余归入 Agent 笔记通道。
+            conn.execute(
+                text(
+                    "INSERT INTO assistant_memories "
+                    "(user_id, target, kind, content, source_session_id, status, "
+                    "is_deleted, deleted_at, created_by, updated_by, created_at, updated_at) "
+                    "SELECT user_id, "
+                    "CASE WHEN kind IN ('taste', 'avoid') THEN 'user' ELSE 'memory' END, "
+                    "kind, content, source_session_id, status, is_deleted, deleted_at, "
+                    "created_by, updated_by, created_at, updated_at FROM user_memories"
+                )
+            )
+    except Exception as exc:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("db").warning("旧长期记忆迁移跳过：%s", exc)
 
 
 @contextmanager

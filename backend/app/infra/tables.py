@@ -359,20 +359,18 @@ class AssistantMessage(AuditMixin, Base):
 
 
 class UserMemory(AuditMixin, Base):
-    """跨会话长期事实：同一用户同一 kind 只保留最新一条有效记录。"""
+    """跨会话长期记忆条目：Hermes 式有界双通道（user / memory），支持多条 add/replace/remove。"""
 
-    __tablename__ = "user_memories"
-    # 同一用户同一 kind 唯一，upsert 时直接覆盖旧事实；冲突档案的记忆用 status=discarded 作废
-    __table_args__ = (
-        UniqueConstraint("user_id", "kind", name="uk_user_memory_kind"),
-        {"comment": "用户长期记忆表"},
-    )
+    __tablename__ = "assistant_memories"
+    __table_args__ = {"comment": "用户长期记忆条目表（有界双通道）"}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True, comment="所属用户ID"
     )
-    kind: Mapped[str] = mapped_column(String(40), comment="事实类别，如 taste / avoid / habit")
-    content: Mapped[str] = mapped_column(String(255), comment="事实内容")
+    # target=user 放用户偏好/忌口（对应 Hermes USER.md）；target=memory 放 Agent 笔记/习惯（对应 MEMORY.md）
+    target: Mapped[str] = mapped_column(String(20), default="memory", comment="user / memory")
+    kind: Mapped[str] = mapped_column(String(40), default="other", comment="事实类别 taste / avoid / habit / other")
+    content: Mapped[str] = mapped_column(String(1000), comment="事实内容")
     source_session_id: Mapped[str] = mapped_column(String(36), default="", comment="来源会话ID")
     status: Mapped[str] = mapped_column(String(20), default="active", comment="active / discarded")

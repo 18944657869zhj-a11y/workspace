@@ -51,7 +51,7 @@ SKILLS: tuple[SkillSpec, ...] = (
     SkillSpec(
         "guide",
         "guide.md",
-        ("ask_guide",),
+        ("ask_guide", "manage_memory"),
         (_p("ask_guide", key="guide"),),
     ),
     SkillSpec(
@@ -64,6 +64,7 @@ SKILLS: tuple[SkillSpec, ...] = (
             "add_fridge_item",
             "update_fridge_item",
             "delete_fridge_item",
+            "manage_memory",
         ),
         (_p("fridge_list"), _p("fridge_alerts"), _p("get_profile", key="profile")),
     ),
@@ -77,6 +78,7 @@ SKILLS: tuple[SkillSpec, ...] = (
             "log_meal",
             "clone_meal",
             "delete_meal",
+            "manage_memory",
         ),
         (_p("meals_today"), _p("meals_history", {"days": 7}), _p("get_profile", key="profile")),
     ),
@@ -88,6 +90,7 @@ SKILLS: tuple[SkillSpec, ...] = (
             "nutrition_trend",
             "nutrition_advice",
             "save_weekly_report",
+            "manage_memory",
         ),
         (
             _p("nutrition_summary"),
@@ -98,7 +101,7 @@ SKILLS: tuple[SkillSpec, ...] = (
     SkillSpec(
         "profile",
         "profile.md",
-        ("get_profile", "patch_profile"),
+        ("get_profile", "patch_profile", "manage_memory"),
         (_p("get_profile", key="profile"),),
     ),
     SkillSpec(
@@ -111,6 +114,7 @@ SKILLS: tuple[SkillSpec, ...] = (
             "save_meal_plan",
             "preview_replace_plan_item",
             "apply_replace_plan_item",
+            "manage_memory",
         ),
         (_p("latest_meal_plan"), _p("get_profile", key="profile")),
     ),
@@ -124,6 +128,7 @@ SKILLS: tuple[SkillSpec, ...] = (
             "clear_stock_recipes",
             "blind_box",
             "get_profile",
+            "manage_memory",
         ),
         (
             # 原 _load_kitchen 关键词分流改为声明式默认：其余场景由模型按需调工具补查。
@@ -131,7 +136,7 @@ SKILLS: tuple[SkillSpec, ...] = (
             _p("get_profile", key="profile"),
         ),
     ),
-    SkillSpec("shiyun", "shiyun.md", ("shiyun_today",), (_p("shiyun_today", key="shiyun"),)),
+    SkillSpec("shiyun", "shiyun.md", ("shiyun_today", "manage_memory"), (_p("shiyun_today", key="shiyun"),)),
     SkillSpec("chitchat", "chitchat.md", ()),
     SkillSpec("label", "", (), fixed_response="label"),
     SkillSpec("refuse_or_handoff", "", (), fixed_response="refuse_or_handoff"),

@@ -19,7 +19,9 @@ from sqlalchemy.orm import Session
 
 from app.agents.memory import (
     checkpoint_thread_id,
+    clear_memory_snapshot,
     clear_session,
+    load_memory_snapshot,
     load_session,
     memories_text,
     memory_conflicts_profile,
@@ -27,6 +29,7 @@ from app.agents.memory import (
     pack_model_messages,
     profile_preference_text,
     profile_safety_text,
+    save_memory_snapshot,
     save_session,
     window_messages,
 )
@@ -37,10 +40,12 @@ from app.agents.kernel.runtime import (
     run_assistant,
     stream_assistant,
 )
-from app.agents.memory.recall import reflect_memories, summarize_session
+from app.agents.memory.recall import reflect_memories, should_reflect, summarize_session
+from app.modules.assistant.memory_ops import apply_memory_operations, memory_entries_payload
 from app.agents.observability.events import debug_scope, iter_with_debug
 from app.agents.understanding.rewrite import rewrite_packed_user
 from app.common.exceptions import AppException
+from app.core.config import get_settings
 from app.common.sse import delta_event, done_event, interrupt_event, result_event, step_event
 from app.infra.db import session_scope
 from app.infra.tables import AssistantMessage, AssistantSession
@@ -125,8 +130,9 @@ class AssistantService:
         if row is None:
             raise _not_found()
         self.repo.soft_delete_session(row)
-        # 同步清掉会话缓存和 checkpointer 里的图状态/未决 interrupt
+        # 同步清掉会话缓存、记忆冻结快照和 checkpointer 里的图状态/未决 interrupt
         clear_session(user_id, session_id)
+        clear_memory_snapshot(user_id, session_id)
         if self.checkpointer is not None:
             await self.checkpointer.adelete_thread(checkpoint_thread_id(user_id, session_id))
 
@@ -158,9 +164,7 @@ class AssistantService:
             safety_text=profile_safety_text(profile),
             summary=row.summary if needs_summary(len(history)) or bool(row.summary) else "",
             preference_text=profile_preference_text(profile),
-            memory_text=memories_text(
-                [{"kind": m.kind, "content": m.content} for m in self.repo.list_memories(user_id)]
-            ),
+            memory_text=self._memory_snapshot_text(user_id, row.id),
         )
         # 把最近窗口中的指代/省略改写进当前用户消息，提升检索与意图判断准确度
         before_rewrite = str(packed[-1].get("content") or "") if packed else ""
@@ -202,6 +206,21 @@ class AssistantService:
             "profile": profile,
             "rewrite": rewrite_meta,
         }
+
+    def _memory_snapshot_text(self, user_id: int, session_id: str) -> str:
+        """会话级记忆冻结快照（Hermes 式）：会话开始捕获一次，保 system prompt 前缀稳定。
+
+        会话中工具/后台写入立即持久化到 DB，但当前会话继续用首轮快照，新建会话才重新加载。
+        """
+        if not bool(getattr(get_settings(), "memory_enabled", True)):
+            return ""
+        cached = load_memory_snapshot(user_id, session_id)
+        if isinstance(cached, str):
+            return cached
+        rows = self.repo.list_memories(user_id, limit=200)
+        text = memories_text(rows)
+        save_memory_snapshot(user_id, session_id, text)
+        return text
 
     def _finish_turn(
         self,
@@ -295,7 +314,9 @@ class AssistantService:
                 "answer": "",
             }
         payload = self._finish_turn(user_id=user_id, message=message, ctx=ctx, result=result)
-        self._schedule_after_turn(user_id, row.id, message, str(payload.get("answer") or ""))
+        self._schedule_after_turn(
+            user_id, row.id, message, str(payload.get("answer") or ""), str(payload.get("intent") or "")
+        )
         return payload
 
     async def chat_stream(
@@ -343,7 +364,9 @@ class AssistantService:
         payload = self._finish_turn(user_id=user_id, message=message, ctx=ctx, result=result)
         yield result_event(payload)
         yield done_event()
-        self._schedule_after_turn(user_id, row.id, message, str(payload.get("answer") or ""))
+        self._schedule_after_turn(
+            user_id, row.id, message, str(payload.get("answer") or ""), str(payload.get("intent") or "")
+        )
 
     def _last_user_text(self, user_id: int, session_id: str) -> str:
         # resume 没有新用户消息，从账本取最后一条用户原话供摘要与记忆反思使用
@@ -398,6 +421,7 @@ class AssistantService:
             row.id,
             self._last_user_text(user_id, row.id),
             str(payload.get("answer") or ""),
+            str(payload.get("intent") or ""),
         )
         return payload
 
@@ -452,6 +476,7 @@ class AssistantService:
             row.id,
             self._last_user_text(user_id, row.id),
             str(payload.get("answer") or ""),
+            str(payload.get("intent") or ""),
         )
 
     def _normalize_decisions(
@@ -515,11 +540,13 @@ class AssistantService:
             raise _not_found()
         return row
 
-    def _schedule_after_turn(self, user_id: int, session_id: str, message: str, answer: str) -> None:
+    def _schedule_after_turn(
+        self, user_id: int, session_id: str, message: str, answer: str, intent: str = ""
+    ) -> None:
         # 先提交本轮账本，再在后台线程做摘要/记忆反思，避免阻塞回答返回
         self.session.commit()
         asyncio.create_task(
-            asyncio.to_thread(run_after_turn, user_id, session_id, message, answer)
+            asyncio.to_thread(run_after_turn, user_id, session_id, message, answer, intent)
         )
 
     def _maybe_summarize(self, row: AssistantSession, messages: list[dict[str, Any]]) -> None:
@@ -542,15 +569,94 @@ class AssistantService:
         user_text: str,
         assistant_text: str,
         profile: dict[str, Any],
-    ) -> None:
-        # reflect_memories 已做稳定性与档案冲突过滤，这里只负责按 kind 去重落库
-        for item in reflect_memories(user_text=user_text, assistant_text=assistant_text, profile=profile):
-            self.repo.upsert_memory(
-                user_id=user_id,
-                kind=item["kind"],
-                content=item["content"],
-                source_session_id=session_id,
+    ) -> list[dict[str, Any]]:
+        """把反思模型产出的 add/replace/remove 操作应用到有界记忆集合；返回执行结果。"""
+        rows = self.repo.list_memories(user_id, limit=200)
+        ops = reflect_memories(
+            user_text=user_text, assistant_text=assistant_text, profile=profile, memories=rows
+        )
+        # 兼容旧式候选 [{kind, content}]：当作 add 处理。
+        normalized: list[dict[str, Any]] = []
+        for item in ops or []:
+            if not isinstance(item, dict):
+                continue
+            if not item.get("action") and item.get("content"):
+                normalized.append({**item, "action": "add"})
+            else:
+                normalized.append(item)
+        results = apply_memory_operations(
+            self.repo,
+            user_id=user_id,
+            profile=profile,
+            ops=normalized,
+            source_session_id=session_id,
+        )
+        for result in results:
+            if not result.get("ok"):
+                from app.core.logging import get_logger
+
+                get_logger("assistant.recall").info(
+                    "长期记忆操作未生效：%s", result.get("message") or result.get("error")
+                )
+        return results
+
+    def list_memory_entries(self, user_id: int) -> dict[str, Any]:
+        """记忆管理接口：返回条目列表与双通道容量使用率。"""
+        return memory_entries_payload(self.repo, user_id)
+
+    def add_memory_entry(
+        self, user_id: int, *, target: str, kind: str, content: str
+    ) -> dict[str, Any]:
+        """管理接口新增记忆条目：复用同一套安全/冲突/容量/重复校验。"""
+        profile = ProfileService(self.session).get_profile(user_id)
+        result = apply_memory_operations(
+            self.repo,
+            user_id=user_id,
+            profile=profile,
+            ops=[{"action": "add", "target": target, "kind": kind, "content": content}],
+        )[0]
+        if not result.get("ok"):
+            raise AppException(str(result.get("message") or "记忆写入失败"), code=40000, status_code=400)
+        return memory_entries_payload(self.repo, user_id)
+
+    def update_memory_entry(
+        self, user_id: int, memory_id: int, *, target: str = "", kind: str = "", content: str
+    ) -> dict[str, Any]:
+        """管理接口编辑记忆条目（按 id）；未传 target/kind 时保留旧值。"""
+        row = self.repo.get_memory_by_id(user_id, memory_id)
+        if row is None:
+            raise AppException("记忆条目不存在", code=40400, status_code=404)
+        profile = ProfileService(self.session).get_profile(user_id)
+        from app.agents.memory.memory import validate_memory_candidate
+
+        norm_target, norm_kind, text, err = validate_memory_candidate(
+            kind or str(row.kind or "other"),
+            content,
+            profile=profile,
+            target=target or str(row.target or ""),
+        )
+        if err:
+            raise AppException(err, code=40000, status_code=400)
+        updated, repo_err = self.repo.update_memory_by_id(
+            user_id=user_id,
+            memory_id=memory_id,
+            content=text,
+            kind=norm_kind,
+            target=norm_target,
+        )
+        if updated is None:
+            raise AppException(
+                str((repo_err or {}).get("message") or "记忆更新失败"), code=40000, status_code=400
             )
+        return memory_entries_payload(self.repo, user_id)
+
+    def delete_memory_entry(self, user_id: int, memory_id: int) -> dict[str, Any]:
+        """管理接口删除记忆条目（软删作废）。"""
+        row = self.repo.get_memory_by_id(user_id, memory_id)
+        if row is None:
+            raise AppException("记忆条目不存在", code=40400, status_code=404)
+        self.repo.discard_memory(row)
+        return memory_entries_payload(self.repo, user_id)
 
     @staticmethod
     def _session_out(row: AssistantSession) -> dict[str, Any]:
@@ -562,7 +668,9 @@ class AssistantService:
         }
 
 
-def run_after_turn(user_id: int, session_id: str, message: str, answer: str) -> None:
+def run_after_turn(
+    user_id: int, session_id: str, message: str, answer: str, intent: str = ""
+) -> None:
     """回答已经发给用户后，再做摘要和长期记忆。失败只影响记忆，不回滚本轮回答。"""
     try:
         with session_scope() as session:
@@ -577,9 +685,10 @@ def run_after_turn(user_id: int, session_id: str, message: str, answer: str) -> 
             ]
             svc._maybe_summarize(row, messages)
             profile = ProfileService(session).get_profile(user_id)
-            # 先按最新档案清理冲突记忆，再写入本轮反思出的新候选
+            # 先按最新档案清理冲突记忆，再按「信号词+每 N 轮兜底」闸门决定是否反思写入
             svc._discard_conflict_memories(user_id, profile)
-            svc._maybe_remember(user_id, session_id, message, answer, profile)
+            if should_reflect(message=message, answer=answer, intent=intent, messages=messages):
+                svc._maybe_remember(user_id, session_id, message, answer, profile)
     except Exception:
         from app.core.logging import get_logger
 

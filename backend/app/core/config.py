@@ -53,6 +53,16 @@ class Settings(BaseSettings):
     langfuse_base_url: str = "http://localhost:3000"
     # 助手调试开关：开启后推送 step 事件（默认关，观测默认 no-op）
     debug_assistant: bool = False
+    # 长期记忆（Hermes 式有界整理）：双通道字符上限与单条上限
+    memory_enabled: bool = True
+    memory_user_char_limit: int = 1375
+    memory_agent_char_limit: int = 2200
+    memory_entry_max_chars: int = 500
+    # 背景长期记忆反思：主模型默认、信号词+每 N 个用户轮兜底
+    memory_reflect_enabled: bool = True
+    memory_reflect_interval: int = 4
+    memory_reflect_model: str = "main"  # main=DeepSeek 主模型；fast=本地 qwen1.5b
+    memory_reflect_max_answer_chars: int = 400
     # 回答数字核验开关：默认开启，行为与原实现一致；排查/对比时可关闭
     assistant_ground_answer: bool = True
     # 单节点内 agent_model ⇄ agent_tools 的最大轮次上限

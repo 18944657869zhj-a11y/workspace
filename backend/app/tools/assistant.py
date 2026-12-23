@@ -15,6 +15,7 @@ from app.tools.common import guard_write
 from app.tools.fridge import fridge_tools
 from app.tools.guide import guide_tools
 from app.tools.kitchen import kitchen_tools
+from app.tools.memory import memory_tools
 from app.tools.meal_plan import meal_plan_tools
 from app.tools.meals import meal_tools
 from app.tools.nutrition import nutrition_tools
@@ -34,6 +35,7 @@ def build_assistant_tools(session: Session, user_id: int) -> list[BaseTool]:
         *meal_plan_tools(session, user_id),
         *kitchen_tools(session, user_id),
         *shiyun_tools(),
+        *memory_tools(session, user_id),
     ]
     # WRITE_TOOLS 里的写工具不在上面直接注册，而是用同名 guard_write 包装后追加，
     # 运行时先对账并 interrupt 弹确认卡，确认后才由写流程调内层落库工具

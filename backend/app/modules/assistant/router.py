@@ -17,7 +17,13 @@ from app.common.sse import error_event
 from app.common.upload import enforce_llm_rate_limit
 from app.infra.db import session_scope
 from app.infra.tables import User as UserRow
-from app.modules.assistant.schemas import AssistantChatIn, AssistantResumeIn, AssistantSessionCreateIn
+from app.modules.assistant.schemas import (
+    AssistantChatIn,
+    AssistantResumeIn,
+    AssistantSessionCreateIn,
+    MemoryCreateIn,
+    MemoryUpdateIn,
+)
 from app.modules.assistant.service import AssistantService
 from app.modules.auth.security import get_current_user
 
@@ -175,3 +181,57 @@ async def delete_session(
     with session_scope() as session:
         await AssistantService(session, _checkpointer(request)).delete_session(user.id, session_id)
     return success({"session_id": session_id})
+
+@router.get("/api/assistant/memories", summary="列出长期记忆条目与容量")
+def list_assistant_memories(
+    request: Request,
+    user: UserRow = Depends(get_current_user),
+) -> dict[str, Any]:
+    with session_scope() as session:
+        data = AssistantService(session, _checkpointer(request)).list_memory_entries(user.id)
+    return success(data)
+
+
+@router.post("/api/assistant/memories", summary="新增长期记忆条目")
+def create_assistant_memory(
+    payload: MemoryCreateIn,
+    request: Request,
+    user: UserRow = Depends(get_current_user),
+) -> dict[str, Any]:
+    with session_scope() as session:
+        data = AssistantService(session, _checkpointer(request)).add_memory_entry(
+            user.id,
+            target=payload.target or "",
+            kind=payload.kind,
+            content=payload.content,
+        )
+    return success(data)
+
+
+@router.put("/api/assistant/memories/{memory_id}", summary="编辑长期记忆条目")
+def update_assistant_memory(
+    memory_id: int,
+    payload: MemoryUpdateIn,
+    request: Request,
+    user: UserRow = Depends(get_current_user),
+) -> dict[str, Any]:
+    with session_scope() as session:
+        data = AssistantService(session, _checkpointer(request)).update_memory_entry(
+            user.id,
+            memory_id,
+            target=payload.target or "",
+            kind=payload.kind or "",
+            content=payload.content,
+        )
+    return success(data)
+
+
+@router.delete("/api/assistant/memories/{memory_id}", summary="删除长期记忆条目")
+def delete_assistant_memory(
+    memory_id: int,
+    request: Request,
+    user: UserRow = Depends(get_current_user),
+) -> dict[str, Any]:
+    with session_scope() as session:
+        data = AssistantService(session, _checkpointer(request)).delete_memory_entry(user.id, memory_id)
+    return success(data)

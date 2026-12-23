@@ -11,6 +11,7 @@ import re
 from datetime import date
 from typing import Any
 
+from app.core.config import get_settings
 from app.infra.cache import cache_delete, cache_get, cache_set
 
 # 进模型的最近窗口：约 12 轮；Redis TTL 只影响热缓存，不影响账本
@@ -18,8 +19,41 @@ from app.infra.cache import cache_delete, cache_get, cache_set
 _TTL_SEC = 60 * 60 * 24
 # 窗口按消息条数而不是字符数截断，24 条通常对应 12 个 user/assistant 回合。
 _MAX_MESSAGES = 24  # user/assistant 交替，约 12 轮
-# 注入模型的长期记忆最多 12 条，避免记忆增长无限挤占当前问题上下文。
-_MAX_MEMORIES = 12
+# 长期记忆最多注入 50 条（实际由字符上限约束，防止异常数据无限增长）
+_MAX_MEMORIES = 50
+# Hermes 式双通道：user=用户偏好/忌口（USER PROFILE）；memory=Agent 笔记/习惯（MEMORY）
+MEMORY_TARGETS = ("user", "memory")
+MEMORY_KINDS = ("taste", "avoid", "habit", "other")
+_TARGET_OF_KIND = {"taste": "user", "avoid": "user", "habit": "memory", "other": "memory"}
+
+
+def target_for_kind(kind: str) -> str:
+    """kind 缺省目标通道：taste/avoid 归用户通道，habit/other 归 Agent 笔记通道。"""
+    return _TARGET_OF_KIND.get(str(kind or "").strip(), "memory")
+
+
+def memory_char_limit(target: str) -> int:
+    """按目标通道取字符上限（配置化，默认对齐 Hermes 1375 / 2200）。"""
+    settings = get_settings()
+    if target == "user":
+        return int(getattr(settings, "memory_user_char_limit", 1375) or 1375)
+    return int(getattr(settings, "memory_agent_char_limit", 2200) or 2200)
+
+
+def memory_usage_breakdown(rows: list[Any]) -> dict[str, dict[str, Any]]:
+    """计算两个通道的条目数/字符数/上限/使用率；rows 可为 ORM 行或字典。"""
+    usage: dict[str, dict[str, Any]] = {}
+    for target in MEMORY_TARGETS:
+        limit = memory_char_limit(target)
+        selected = [row for row in rows if _row_target(row) == target]
+        used = sum(len(_row_content(row)) for row in selected)
+        usage[target] = {
+            "entries": len(selected),
+            "chars": used,
+            "limit": limit,
+            "percent": min(100, int(round(used * 100 / limit))) if limit else 0,
+        }
+    return usage
 
 # 寒暄不进摘要，避免把「你好」压进长期上下文
 _DROP_SUMMARY = re.compile(
@@ -185,15 +219,62 @@ def profile_preference_text(profile: dict[str, Any] | None) -> str:
     return f"口味偏好：{prefs}。" if prefs else ""
 
 
-def memories_text(rows: list[dict[str, Any]], limit: int = _MAX_MEMORIES) -> str:
-    """把长期记忆收成一段系统文本；没有有效条目时返回空串。"""
-    # kind/content 任一缺失都不注入；空结果不留下“用户长期记忆”标题诱导模型编造。
-    lines = [
-        f"- {item.get('kind')}: {item.get('content')}"
-        for item in rows[:limit]
-        if item.get("kind") and item.get("content")
-    ]
-    return "用户长期记忆：\n" + "\n".join(lines) if lines else ""
+def _row_target(row: Any) -> str:
+    if isinstance(row, dict):
+        target = str(row.get("target") or "").strip()
+        return target if target in MEMORY_TARGETS else target_for_kind(str(row.get("kind") or ""))
+    target = str(getattr(row, "target", "") or "").strip()
+    return target if target in MEMORY_TARGETS else target_for_kind(str(getattr(row, "kind", "") or ""))
+
+
+def _row_content(row: Any) -> str:
+    return str(row.get("content") or "") if isinstance(row, dict) else str(getattr(row, "content", "") or "")
+
+
+def _row_kind(row: Any) -> str:
+    return str(row.get("kind") or "") if isinstance(row, dict) else str(getattr(row, "kind", "") or "")
+
+
+def memories_text(rows: list[Any], limit: int = _MAX_MEMORIES) -> str:
+    """把长期记忆渲染成 Hermes 风格有界文本（带通道头与使用率）；无有效条目返回空串。"""
+    valid = [row for row in rows[:limit] if _row_content(row).strip()]
+    if not valid:
+        return ""
+    usage = memory_usage_breakdown(valid)
+    sections: list[str] = []
+    for target in MEMORY_TARGETS:
+        selected = [row for row in valid if _row_target(row) == target]
+        if not selected:
+            continue
+        label = "USER PROFILE" if target == "user" else "MEMORY"
+        meta = usage[target]
+        header = f"[{label} {meta['percent']}% — {meta['chars']}/{meta['limit']} chars]"
+        lines = []
+        for row in selected:
+            kind = _row_kind(row).strip() or "other"
+            lines.append(f"- [{kind}] {_row_content(row).strip()}")
+        sections.append(header + "\n" + "\n§\n".join(lines))
+    if not sections:
+        return ""
+    return "用户长期记忆（只能依据以下内容，不要编造）：\n" + "\n".join(sections)
+
+
+def memory_snapshot_key(user_id: int, session_id: str) -> str:
+    """会话级记忆冻结快照缓存键：与用户+会话隔离。"""
+    return f"asst_memory_snapshot:{int(user_id)}:{session_id or user_id}"
+
+
+def load_memory_snapshot(user_id: int, session_id: str) -> str | None:
+    data = cache_get(memory_snapshot_key(user_id, session_id))
+    return data if isinstance(data, str) else None
+
+
+def save_memory_snapshot(user_id: int, session_id: str, text: str) -> None:
+    cache_set(memory_snapshot_key(user_id, session_id), text, ttl_sec=_TTL_SEC)
+
+
+def clear_memory_snapshot(user_id: int, session_id: str) -> None:
+    cache_delete(memory_snapshot_key(user_id, session_id))
 
 
 def today_text(today: date | None = None) -> str:
@@ -257,3 +338,42 @@ def allow_memory_write(kind: str, content: str) -> bool:
     if drop_from_summary("user", text):
         return False
     return True
+
+
+# Hermes 式写入安全扫描：阻止 prompt 注入/凭据/不可见控制字符进入记忆（会被注入 system prompt）。
+_UNSAFE_MEMORY = re.compile(
+    r"(ignore\s+(all\s+)?(previous|prior|above)|忽略(之前|以上|所有).{0,6}(指令|提示)|"
+    r"系统提示词|system\s+prompt|API[_-]?KEY|SECRET[_-]?KEY|密码|password|-----BEGIN|"
+    r"sk-[A-Za-z0-9]{8,})",
+    re.I,
+)
+
+
+def validate_memory_candidate(
+    kind: str,
+    content: str,
+    *,
+    profile: dict[str, Any] | None = None,
+    target: str = "",
+) -> tuple[str, str, str, str | None]:
+    """统一校验记忆条目：返回 (target, kind, content, error)；error 非空表示拒绝。"""
+    settings = get_settings()
+    normalized_kind = str(kind or "").strip().lower()
+    if normalized_kind not in MEMORY_KINDS:
+        return "", "", "", f"kind 只能是 {'/'.join(MEMORY_KINDS)}"
+    text = re.sub(r"\s+", " ", str(content or "")).strip()
+    if not text:
+        return "", "", "", "记忆内容不能为空"
+    max_chars = int(getattr(settings, "memory_entry_max_chars", 500) or 500)
+    if len(text) > max_chars:
+        text = text[:max_chars]
+    if _UNSAFE_MEMORY.search(text):
+        return "", "", "", "记忆内容包含不安全指令或凭据，已拒绝写入"
+    if not allow_memory_write(normalized_kind, text):
+        return "", "", "", "这类内容不适合作为长期记忆（一次性状态/医疗/寒暄等不入库）"
+    if memory_conflicts_profile(text, profile):
+        return "", "", "", "记忆内容与健康档案（过敏原/忌口）冲突"
+    normalized_target = str(target or "").strip().lower() or target_for_kind(normalized_kind)
+    if normalized_target not in MEMORY_TARGETS:
+        return "", "", "", "target 只能是 user 或 memory"
+    return normalized_target, normalized_kind, text, None

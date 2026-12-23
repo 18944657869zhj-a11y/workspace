@@ -32,6 +32,22 @@ class AssistantSessionCreateIn(BaseModel):
     title: str | None = Field(default=None, max_length=80)
 
 
+class MemoryCreateIn(BaseModel):
+    """记忆管理页新增条目请求体。"""
+
+    target: str | None = Field(default=None, max_length=20)
+    kind: str = Field(min_length=1, max_length=40)
+    content: str = Field(min_length=1, max_length=1000)
+
+
+class MemoryUpdateIn(BaseModel):
+    """记忆管理页编辑条目请求体；未传 target/kind 时保留原值。"""
+
+    target: str | None = Field(default=None, max_length=20)
+    kind: str | None = Field(default=None, max_length=40)
+    content: str = Field(min_length=1, max_length=1000)
+
+
 class AssistantResumeIn(BaseModel):
     """确认/修改/取消写操作的请求体：decisions 与确认卡中的 action_requests 一一对应。"""
 
