@@ -23,6 +23,8 @@ RESULT = "result"
 DONE = "done"
 ERROR = "error"
 INTERRUPT = "interrupt"
+# 调试用步骤事件：仅 debug_assistant 或请求 debug 时出现，默认流不含该事件
+STEP = "step"
 
 
 def stage_event(name: str) -> dict[str, Any]:
@@ -53,3 +55,8 @@ def error_event(message: str, code: int = 50000) -> dict[str, Any]:
 def interrupt_event(data: Any) -> dict[str, Any]:
     """写操作待用户确认；确认前不落库。"""
     return {"type": INTERRUPT, "data": data}
+
+
+def step_event(data: dict[str, Any]) -> dict[str, Any]:
+    """调试步骤事件（stage/tool/card 等）；未开启调试时不会产生。"""
+    return {"type": STEP, **(data or {})}

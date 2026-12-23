@@ -27,6 +27,7 @@ from app.agents.kernel.result import (
     sources_from_tools,
 )
 from app.agents.kernel.streams import buffer_write_turn, visible_stream_text
+from app.agents.observability.ledger import ledger_for_result, publish_ledger, reset_turn_observability
 from app.agents.safety.verifier import ground_answer
 from app.agents.writes.contract import WRITE_TOOLS
 from app.llm.trace import trace_config
@@ -183,8 +184,10 @@ async def prepare_run(
     active_workflow: str,
     checkpointer: Any,
     thread_id: str,
+    rewrite_meta: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any], dict[str, Any] | None]:
     """准备本轮运行：绑工具、组图；若 checkpoint 上有确认卡或未跑完，返回续跑信号。"""
+    reset_turn_observability()
     # 在组图前绑定当前请求，保证即使命中已编译图缓存，live tool 也使用本次用户会话。
     bind_call(
         tools=list(tools or []),
@@ -223,14 +226,25 @@ async def prepare_run(
         "session_id": session_id,
         "active_workflow": active_workflow or "",
         "previous_workflow": previous_workflow or "",
+        "rewrite": rewrite_meta or {"changed": False, "ms": 0},
     }
     # 再绑完整 payload，保证首个 load/专科工具能读取与图一致的 user/session/intent 状态。
     bind_call(state=payload)
     return graph, config, payload
 
 
+def _publish_interrupt_ledger(values: dict[str, Any]) -> None:
+    """确认卡中断路径也产出账本（日志 + Langfuse metadata），不改对外返回形状。"""
+    try:
+        ledger = ledger_for_result(dict(values or {}))
+        publish_ledger(ledger)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _interrupted(values: dict[str, Any], interrupts: tuple[Any, ...]) -> dict[str, Any]:
     """非流式接口遇到确认卡时的统一返回：interrupted=True，answer 留空。"""
+    _publish_interrupt_ledger(values)
     # 暂停不是已完成回答，因而不写 answer、不附旧引用；服务层也不会把确认卡当作普通回合收尾。
     return {
         "interrupted": True,
@@ -253,6 +267,7 @@ async def run_assistant(
     active_workflow: str = "",
     checkpointer: Any = None,
     thread_id: str = "",
+    rewrite_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """非流式跑一轮助手：可能直接返回确认卡，否则返回最终回答。"""
     # prepare_run 的三类 payload 分别是新输入、从 checkpoint 续跑的 None、已有 HITL 的内部信号。
@@ -265,6 +280,7 @@ async def run_assistant(
         active_workflow=active_workflow,
         checkpointer=checkpointer,
         thread_id=thread_id,
+        rewrite_meta=rewrite_meta,
     )
     if isinstance(payload, dict) and payload.get("__hitl__"):
         # 已存在确认卡时只重发卡片，不再次 ainvoke，防止用户的新消息被混入暂停图。
@@ -306,6 +322,7 @@ async def stream_assistant(
     active_workflow: str = "",
     checkpointer: Any = None,
     thread_id: str = "",
+    rewrite_meta: dict[str, Any] | None = None,
 ) -> AsyncIterator[tuple[str, Any]]:
     """流式跑一轮：先可能吐 interrupt，再吐 delta，最后吐 result。"""
     # 事件协议由运行时固定为 interrupt/delta/result，AssistantService 再转换成对应 SSE 事件。
@@ -318,6 +335,7 @@ async def stream_assistant(
         active_workflow=active_workflow,
         checkpointer=checkpointer,
         thread_id=thread_id,
+        rewrite_meta=rewrite_meta,
     )
     if isinstance(payload, dict) and payload.get("__hitl__"):
         # 待确认会话只推 interrupt 并结束，不发送 result，避免上层把空答案写入账本。
@@ -455,6 +473,7 @@ async def stream_assistant(
         if snapshot_interrupts(snapshot):
             # 确认卡优先：缓冲中的写前文案一律丢弃，不向前端泄露
             pending.clear()
+            _publish_interrupt_ledger(final or dict(snapshot.values or {}))
             yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
             return
         if not final:
@@ -485,6 +504,7 @@ async def resume_assistant(
     thread_id: str = "",
 ) -> dict[str, Any]:
     """用户确认/取消/编辑确认卡后，用 Command(resume) 续跑图。"""
+    reset_turn_observability()
     # 续跑仍绑定当前请求的新工具实例，原始写工具会使用本次数据库会话执行。
     bind_call(tools=list(tools or []), state={"user_id": user_id, "session_id": session_id})
     from app.agents.orchestrator import build_assistant_graph
@@ -515,6 +535,7 @@ async def resume_assistant_stream(
     thread_id: str = "",
 ) -> AsyncIterator[tuple[str, Any]]:
     """流式续跑确认卡：确认后的回答按 delta 推，若再次中断则吐 interrupt。"""
+    reset_turn_observability()
     # 与新回合流式不同，这里以 Command(resume) 为唯一输入，不重新做意图路由或上下文打包。
     bind_call(tools=list(tools or []), state={"user_id": user_id, "session_id": session_id})
     from app.agents.orchestrator import build_assistant_graph
@@ -553,6 +574,7 @@ async def resume_assistant_stream(
     snapshot = await graph.aget_state(config) if checkpointer is not None else None
     if snapshot is not None and snapshot_interrupts(snapshot):
         # 再次暂停时不发送 result，等待新的 decisions 继续恢复。
+        _publish_interrupt_ledger(final or dict(snapshot.values or {}))
         yield ("interrupt", interrupt_payload(snapshot_interrupts(snapshot)))
         return
     if snapshot is not None and not final:

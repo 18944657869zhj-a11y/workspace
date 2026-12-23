@@ -65,8 +65,12 @@ def _cards(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         },
     }
     try:
+        from app.agents.observability.events import is_debug, step
+        from app.agents.observability.ledger import note_card
         from app.agents.observability.spans import annotate, span
 
+        step("card", name=name, rows=len(rows))
+        note_card(name, rows, debug=is_debug())
         with span("assistant.card", name=name, rows=len(rows)) as sp:
             annotate(sp, {"name": name, "rows": len(rows)})
     except Exception:  # noqa: BLE001

@@ -336,6 +336,16 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
         # interrupt 续跑会重进本节点；缓存确认卡参数，避免方案预览被重新生成。
         # 一小时有效期也限制陈旧确认参数的复用时间，最终对象有效性仍会实时重查或由业务层校验。
         cache_set(key, prepared, ttl_sec=3600)
+    # 无论本次是现准备还是命中缓存，都把卡片信息记入本轮账本（默认只记 keys，不记参数值）。
+    try:
+        from app.agents.observability.events import is_debug
+        from app.agents.observability.ledger import note_card
+
+        rows = [row.get("args") or {} for row in (prepared.get("interrupt") or {}).get("action_requests") or []]
+        if rows:
+            note_card(str(prepared.get("name") or ""), rows, debug=is_debug())
+    except Exception:  # noqa: BLE001
+        pass
     # 第一次调用在此暂停并向前端发确认卡；Command(resume) 续跑时返回用户决策而不再次准备预览。
     resume = interrupt(prepared["interrupt"])
     # 用户已经作出决策，删除 pending 防止下一次新对话误续用旧卡。
@@ -344,11 +354,15 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
     requests = list((prepared.get("interrupt") or {}).get("action_requests") or [])
     # 任一项拒绝都取消整个动作组，批量删除不会只执行被批准的子集。
     if any(row.get("type") == "reject" for row in decisions):
+        _note_commit("reject", str(prepared.get("name") or ""), "已取消这项修改。")
         return _halt("已取消这项修改。")
+    commit_decision = "edit" if any(row.get("type") == "edit" for row in decisions) else "approve"
     name = str(prepared["name"])
     # 删除有独立的多项决策和补偿逻辑，不能走下面的单参数普通提交。
     if name == "delete_fridge_item":
-        return await _commit_fridge_delete(tools, prepared, requests, decisions)
+        out = await _commit_fridge_delete(tools, prepared, requests, decisions)
+        _note_commit(commit_decision, name, _committed_result(out))
+        return out
     # 普通动作只对应一个请求；服务层已在续跑前校验决策数量和编辑动作名。
     decision = decisions[0] if decisions else {"type": "reject"}
     args = _edited_args(decision, dict(prepared.get("args") or {}))
@@ -369,7 +383,34 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
         return _halt("这项修改没有写进去，请稍后再试。")
     # 只有工具正常返回后才记审计并生成完成消息。
     _audit_write(state, name, args, result)
+    _note_commit(commit_decision, name, result)
     return _done(name, result, _success_text(name, args, result))
+
+
+def _committed_result(out: dict[str, Any] | None) -> Any:
+    """从写结果消息里取结构化提交结果，供账本 commit 段记录。"""
+    for msg in (out or {}).get("messages") or []:
+        if isinstance(msg, ToolMessage):
+            raw = msg.content if isinstance(msg.content, str) else str(msg.content)
+            try:
+                data = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict) and data.get("committed") is True:
+                return data.get("result")
+    return None
+
+
+def _note_commit(decision: str, name: str, result: Any) -> None:
+    """账本 commit 段 + step 事件；观测失败静默忽略。"""
+    try:
+        from app.agents.observability.events import step
+        from app.agents.observability.ledger import note_commit
+
+        note_commit(decision, name, result)
+        step("commit", name=name, decision=decision)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def invoke_guarded_write(action: str, state: dict[str, Any], tools: list[BaseTool]) -> str:

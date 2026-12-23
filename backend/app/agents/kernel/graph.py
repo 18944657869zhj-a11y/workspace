@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -141,10 +142,15 @@ async def prefetch_node(state: AssistantState) -> dict[str, Any]:
     spec = SKILL_BY_INTENT.get(intent)
     step("prefetch", intent=intent)
     tool_names = [step_item.tool for step_item in (spec.prefetch if spec else ())]
+    prefetch_started = time.perf_counter()
     with span(f"assistant.prefetch.{intent}", tools=tool_names) as sp:
         out = await load_intent_facts(intent, state, tools)
         annotate(sp, {"ok": True})
-    prefetch_meta = {"tools": tool_names, "ok": True, "ms": 0}
+    prefetch_meta = {
+        "tools": tool_names,
+        "ok": True,
+        "ms": int(round((time.perf_counter() - prefetch_started) * 1000)),
+    }
     return {**out, "prefetch": prefetch_meta}
 
 
@@ -172,10 +178,13 @@ async def agent_model_node(state: AssistantState) -> dict[str, Any]:
     history = list(state.get("messages") or [])
     messages: list[Any] = ([SystemMessage(content=prompt)] if prompt else []) + history
     step("agent", intent=intent, round=rounds + 1)
+    model_started = time.perf_counter()
     response = await model.ainvoke(messages)
+    elapsed = int(round((time.perf_counter() - model_started) * 1000))
     return {
         "messages": [response],
         "agent_rounds": rounds + 1,
+        "agent_ms": int(state.get("agent_ms") or 0) + elapsed,
         "skill_tools": skill_tools,
     }
 
@@ -206,6 +215,7 @@ async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
     allowed = {tool.name: tool for tool in tools_for(str(state.get("intent") or ""), tools)}
     results: list[ToolMessage] = []
     call_log = list(state.get("agent_tool_calls") or [])
+    tools_started = time.perf_counter()
     for call in calls:
         name = str(call.get("name") or "")
         raw_args = call.get("args")
@@ -234,7 +244,12 @@ async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
             annotate(sp, {"ok": ok})
         results.append(ToolMessage(content=content, name=name, tool_call_id=call_id))
         call_log.append({"name": name, "guarded": guarded})
-    return {"messages": results, "agent_tool_calls": call_log}
+    elapsed = int(round((time.perf_counter() - tools_started) * 1000))
+    return {
+        "messages": results,
+        "agent_tool_calls": call_log,
+        "agent_ms": int(state.get("agent_ms") or 0) + elapsed,
+    }
 
 
 def current_tools_list() -> list[Any]:

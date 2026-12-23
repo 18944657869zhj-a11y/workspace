@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -37,9 +38,10 @@ from app.agents.kernel.runtime import (
     stream_assistant,
 )
 from app.agents.memory.recall import reflect_memories, summarize_session
+from app.agents.observability.events import debug_scope, iter_with_debug
 from app.agents.understanding.rewrite import rewrite_packed_user
 from app.common.exceptions import AppException
-from app.common.sse import delta_event, done_event, interrupt_event, result_event
+from app.common.sse import delta_event, done_event, interrupt_event, result_event, step_event
 from app.infra.db import session_scope
 from app.infra.tables import AssistantMessage, AssistantSession
 from app.modules.assistant.hitl import enrich_interrupt, plan_draft
@@ -161,7 +163,14 @@ class AssistantService:
             ),
         )
         # 把最近窗口中的指代/省略改写进当前用户消息，提升检索与意图判断准确度
+        before_rewrite = str(packed[-1].get("content") or "") if packed else ""
+        rewrite_started = time.perf_counter()
         packed = rewrite_packed_user(packed, window)
+        after_rewrite = str(packed[-1].get("content") or "") if packed else ""
+        rewrite_meta = {
+            "changed": after_rewrite != before_rewrite,
+            "ms": int(round((time.perf_counter() - rewrite_started) * 1000)),
+        }
 
         from app.agents.safety.guard import blocked_user_text
 
@@ -191,6 +200,7 @@ class AssistantService:
             "packed": packed,
             "cached": cached,
             "profile": profile,
+            "rewrite": rewrite_meta,
         }
 
     def _finish_turn(
@@ -255,6 +265,7 @@ class AssistantService:
         user_id: int,
         message: str,
         session_id: str | None = None,
+        debug: bool = False,
     ) -> dict[str, Any]:
         """非流式对话入口；返回普通回答或带确认卡的 interrupted 响应。"""
         if session_id:
@@ -263,16 +274,18 @@ class AssistantService:
         row = ctx["row"]
         cached = ctx["cached"]
         # 工作流状态优先取数据库列，缺失时回落缓存，兼容旧会话
-        result = await run_assistant(
-            user_id=user_id,
-            session_id=row.id,
-            packed_messages=ctx["packed"],
-            tools=ctx["tools"],
-            previous_workflow=row.previous_workflow or cached.get("previous_workflow") or "",
-            active_workflow=row.active_workflow or cached.get("active_workflow") or "",
-            checkpointer=self.checkpointer,
-            thread_id=ctx["thread_id"],
-        )
+        with debug_scope(debug):
+            result = await run_assistant(
+                user_id=user_id,
+                session_id=row.id,
+                packed_messages=ctx["packed"],
+                tools=ctx["tools"],
+                previous_workflow=row.previous_workflow or cached.get("previous_workflow") or "",
+                active_workflow=row.active_workflow or cached.get("active_workflow") or "",
+                checkpointer=self.checkpointer,
+                thread_id=ctx["thread_id"],
+                rewrite_meta=ctx.get("rewrite"),
+            )
         if result.get("interrupted"):
             # 写操作被 interrupt：此轮不落库回答，返回补全后的确认卡等前端确认
             return {
@@ -290,6 +303,7 @@ class AssistantService:
         user_id: int,
         message: str,
         session_id: str | None = None,
+        debug: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
         """SSE 流式对话入口：逐段吐 delta，落库后发 result 与 done。"""
         if session_id:
@@ -299,17 +313,23 @@ class AssistantService:
         cached = ctx["cached"]
         result: dict[str, Any] = {}
         interrupted = False
-        async for kind, data in stream_assistant(
-            user_id=user_id,
-            session_id=row.id,
-            packed_messages=ctx["packed"],
-            tools=ctx["tools"],
-            previous_workflow=row.previous_workflow or cached.get("previous_workflow") or "",
-            active_workflow=row.active_workflow or cached.get("active_workflow") or "",
-            checkpointer=self.checkpointer,
-            thread_id=ctx["thread_id"],
+        async for kind, data in iter_with_debug(
+            stream_assistant(
+                user_id=user_id,
+                session_id=row.id,
+                packed_messages=ctx["packed"],
+                tools=ctx["tools"],
+                previous_workflow=row.previous_workflow or cached.get("previous_workflow") or "",
+                active_workflow=row.active_workflow or cached.get("active_workflow") or "",
+                checkpointer=self.checkpointer,
+                thread_id=ctx["thread_id"],
+                rewrite_meta=ctx.get("rewrite"),
+            ),
+            debug,
         ):
-            if kind == "delta":
+            if kind == "step":
+                yield step_event({**(data or {})})
+            elif kind == "delta":
                 yield delta_event(str(data))
             elif kind == "interrupt":
                 interrupted = True

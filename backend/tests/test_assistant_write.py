@@ -992,7 +992,7 @@ def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
         guard = out["meta"]["decision"]["guard"]
         assert guard["claimed_without_commit"] is True
         commit = out["meta"]["decision"]["commit"]
-        assert commit["committed"] is False
+        assert commit["decision"] == "reject"
     finally:
         db.close()
         engine.dispose()
@@ -1032,6 +1032,55 @@ def test_write_payload_does_not_override_delete_count(monkeypatch) -> None:
         req = captured["payload"]["action_requests"][0]
         assert req["name"] == "delete_fridge_item"
         assert req["args"]["item_id"] == tomato.id
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_write_interrupt_publishes_ledger_with_card_keys(monkeypatch) -> None:
+    """§11：确认卡中断路径也发布账本（日志/Langfuse），card 默认只记 keys 不记参数值。"""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from tests.fake_chat import ScriptedChatModel
+
+    published: list[dict] = []
+    monkeypatch.setattr(
+        "app.agents.kernel.runtime.publish_ledger", lambda led: published.append(led)
+    )
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: ScriptedChatModel())
+    engine, db = _db()
+    try:
+        user = User(username="obs_card", password_hash="x")
+        db.add(user)
+        db.flush()
+        db.add(FridgeItem(user_id=user.id, name="西红柿", quantity="2个", category="蔬果"))
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        saver = InMemorySaver()
+
+        async def collect():
+            events = []
+            async for kind, data in stream_assistant(
+                user_id=user.id,
+                session_id="obs-card",
+                packed_messages=[{"role": "user", "content": "帮我把西红柿删了"}],
+                tools=tools,
+                checkpointer=saver,
+                thread_id=f"{user.id}:obs-card",
+            ):
+                events.append((kind, data))
+            return events
+
+        events = asyncio.run(collect())
+        assert [kind for kind, _ in events] == ["interrupt"]
+        assert published, "interrupt 路径应发布账本"
+        led = published[-1]
+        assert led["intent"]["value"] == "fridge_status"
+        card = led["card"]
+        assert card["name"] == "delete_fridge_item"
+        assert card["rows"] >= 1
+        assert card["keys"] == ["item_id"]
+        assert "values" not in card
     finally:
         db.close()
         engine.dispose()

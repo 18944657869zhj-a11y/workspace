@@ -100,3 +100,15 @@ def set_span_output(span: Any, output: Any) -> None:
         span.update(output=output)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Langfuse span 更新失败：%s", exc)
+
+
+def set_trace_metadata(**metadata: Any) -> None:
+    """给当前 Langfuse trace 追加 metadata（如 decision 账本）；未启用/失败时静默忽略。"""
+    if _handler() is None:
+        return
+    try:
+        from langfuse import get_client
+
+        get_client().update_current_trace(metadata={k: v for k, v in metadata.items() if v is not None})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Langfuse trace metadata 更新失败：%s", exc)

@@ -43,6 +43,7 @@ async def assistant_chat(
             user_id=user.id,
             message=payload.message.strip(),
             session_id=payload.session_id,
+            debug=payload.debug,
         )
     # 可能被 interrupt 打断返回 interrupted=True，由前端弹确认卡
     return success(data)
@@ -71,6 +72,7 @@ async def assistant_chat_stream(
                 user_id=user.id,
                 message=message,
                 session_id=sid,
+                debug=payload.debug,
             ):
                 # SSE 的 event 名取事件里的 type（delta / interrupt / result / done），缺省为 message
                 yield ServerSentEvent(data=event, event=str(event.get("type") or "message"))

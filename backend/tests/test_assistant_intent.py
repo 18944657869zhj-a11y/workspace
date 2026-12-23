@@ -392,6 +392,83 @@ def test_agent_tools_bind_call_and_concurrent_isolation() -> None:
     assert second == {"uid": 2, "state_uid": 2}
 
 
+def test_turn_ledger_sections_and_debug_card_detail() -> None:
+    from langchain_core.messages import HumanMessage
+
+    from app.agents.observability import ledger as L
+
+    L.reset_turn_observability()
+    L.note_commit("approve", "delete_meal", {"ok": True})
+    state = {
+        "user_id": 7,
+        "session_id": "s1",
+        "messages": [HumanMessage("今天吃什么"), HumanMessage("再来一句")],
+        "intent_decision": {
+            "intent": "refuse_or_handoff",
+            "source": "boundary",
+            "confidence": None,
+            "reason": "hard_boundary",
+            "degraded": False,
+            "degraded_detail": "",
+            "write_hint": "",
+        },
+        "prefetch": {"tools": ["get_profile"], "ok": True, "ms": 12},
+        "agent_rounds": 2,
+        "agent_tool_calls": [{"name": "get_profile", "guarded": False}],
+        "agent_ms": 34,
+        "skill_tools": ["get_profile"],
+        "rewrite": {"changed": True, "ms": 5},
+    }
+    led = L.ledger_for_result(state)
+    assert led["turn"] == 2
+    assert led["boundary"] == {"inject": False, "medical": True, "label": False}
+    assert led["rewrite"] == {"changed": True, "ms": 5}
+    assert led["prefetch"]["ms"] == 12
+    assert led["agent"]["ms"] == 34
+    assert led["commit"] == {"decision": "approve", "name": "delete_meal", "result": {"ok": True}}
+    assert led["ms"]["total"] >= 0
+    # 默认 debug=false：card 只记 keys，不记参数值
+    L.note_card("patch_profile", [{"weight_kg": 66}], debug=False)
+    led = L.ledger_for_result(state)
+    assert led["card"] == {"name": "patch_profile", "rows": 1, "keys": ["weight_kg"]}
+    assert "values" not in led["card"]
+    # debug=true 才附带参数值
+    L.note_card("patch_profile", [{"weight_kg": 66}], debug=True)
+    assert L.ledger_for_result(state)["card"]["values"] == [{"weight_kg": 66}]
+
+
+def test_debug_scope_enables_step_events_and_publish_ledger(monkeypatch) -> None:
+    from app.agents.observability import events
+    from app.agents.writes.messages import _cards
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "debug_assistant", False)
+    captured: list[dict] = []
+    monkeypatch.setattr(
+        "langgraph.config.get_stream_writer", lambda: (lambda payload: captured.append(payload))
+    )
+    assert not events.is_debug()
+    events.step("card", name="x")
+    assert captured == []
+    with events.debug_scope(True):
+        assert events.is_debug()
+        _cards("delete_meal", [{"meal_id": 5}])
+        events.step("commit", name="delete_meal", decision="approve")
+    stages = [item["stage"] for item in captured]
+    assert "card" in stages and "commit" in stages
+    assert not events.is_debug()
+
+    # 账本写入点 3：Langfuse metadata 追加 decision 键
+    from app.llm import trace
+
+    meta_seen: dict = {}
+    monkeypatch.setattr(trace, "set_trace_metadata", lambda **kw: meta_seen.update(kw))
+    from app.agents.observability.ledger import publish_ledger
+
+    publish_ledger({"trace_id": "t1", "intent": {"value": "meals"}})
+    assert meta_seen["decision"]["trace_id"] == "t1"
+
+
 def test_metrics_record_intent_decisions(monkeypatch) -> None:
     _no_bert(monkeypatch)
     from app.agents.observability import metrics
@@ -431,7 +508,8 @@ def test_ground_answer_switch_and_ledger_commit(monkeypatch) -> None:
     out = result_payload({"messages": [AIMessage(content="已删除。"), commit_msg], "intent": "meals"}, "")
     commit = out["meta"]["decision"]["commit"]
     assert commit["name"] == "delete_meal"
-    assert commit["committed"] is True
+    assert commit["decision"] == "approve"
+    assert commit["result"] == {"ok": True}
 
 
 def test_step_events_cover_understand_and_agent(monkeypatch) -> None:
@@ -469,3 +547,18 @@ def test_step_events_cover_understand_and_agent(monkeypatch) -> None:
     stages = [item.get("stage") for item in captured]
     assert "understand" in stages
     assert "agent" in stages
+
+
+def test_iter_with_debug_stream_scope() -> None:
+    import asyncio
+
+    from app.agents.observability import events
+
+    async def gen():
+        yield events.is_debug()
+
+    async def collect(pair):
+        return [flag async for flag in events.iter_with_debug(pair, True)]
+
+    assert asyncio.run(collect(gen())) == [True]
+    assert not events.is_debug()

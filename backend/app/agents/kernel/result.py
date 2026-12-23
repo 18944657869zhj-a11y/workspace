@@ -145,26 +145,17 @@ def result_payload(
         decision = {}
     if decision:
         meta = {**meta, "decision": decision}
-    # 结构化日志（账本写入点 2）+ 轻量指标；任何失败都吞掉。
+    # 账本写入点 2/3（结构化日志 + Langfuse metadata）与轻量指标；任何失败都吞掉。
     try:
         from app.agents.observability import metrics
+        from app.agents.observability.ledger import publish_ledger
 
         if claimed:
             metrics.record("guard.claimed_without_commit")
         if prelude_leaked:
             metrics.record("guard.prelude_leaked")
-        summary = {
-            "trace_id": (decision or {}).get("trace_id", ""),
-            "user_id": result.get("user_id"),
-            "session_id": result.get("session_id"),
-            "intent": (decision or {}).get("intent", {}).get("value", ""),
-            "source": (decision or {}).get("intent", {}).get("source", ""),
-            "degraded": (decision or {}).get("degraded", {}).get("flag", False),
-            "agent": (decision or {}).get("agent", {}),
-            "guard": (decision or {}).get("guard", {}),
-            "answer_len": len(grounded or ""),
-        }
-        logger.info("assistant_turn %s", json.dumps(summary, ensure_ascii=False, default=str))
+        if decision:
+            publish_ledger(decision)
     except Exception:  # noqa: BLE001
         pass
     return {
