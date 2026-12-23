@@ -26,7 +26,6 @@ from app.agents.skills.prefetch import load_intent_facts
 from app.agents.skills.registry import SKILL_BY_INTENT, tools_for
 from app.agents.observability.spans import annotate, span
 from app.agents.understanding.resolver import IntentDecision, resolve_turn
-from app.agents.writes.policy import write_action  # noqa: F401 - 旧图兼容由 legacy_graph 使用
 from app.agents.writes.flow import last_write_draft
 from app.agents.writes.contract import WRITE_FLOWS
 from app.agents.writes.policy import is_ack_confirmation

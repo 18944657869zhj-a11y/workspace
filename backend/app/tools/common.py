@@ -12,6 +12,8 @@ from typing import Any
 from langchain_core.tools import BaseTool, tool
 from sqlalchemy.orm import Session
 
+from app.agents.kernel.context import current_state, current_tools
+from app.agents.writes.flow import invoke_guarded_write
 from app.modules.profile.service import ProfileService
 from app.modules.recognize.schemas import ManualFoodItem
 from app.modules.recognize.service import RecognizeService
@@ -71,9 +73,6 @@ def guard_write(name: str) -> BaseTool:
     async def guarded(payload: str = "") -> str:
         """修改用户数据。先核对真实对象并弹出确认卡，用户确认前不会入库。payload 可留空，以用户原话为准。"""
         # 自研工具节点不注入 InjectedState：状态统一从当前调用的 ContextVar 读取。
-        from app.agents.kernel.context import current_state, current_tools
-        from app.agents.writes.flow import invoke_guarded_write
-
         merged = dict(current_state())
         # 模型有时把整理好的完整字段放进 payload，透传给写流程作为补充抽取文本。
         if str(payload or "").strip():

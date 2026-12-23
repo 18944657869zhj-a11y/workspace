@@ -404,6 +404,36 @@ def test_metrics_record_intent_decisions(monkeypatch) -> None:
     assert snap["avg_ms"].get("intent.ms", 0) >= 0
 
 
+def test_ground_answer_switch_and_ledger_commit(monkeypatch) -> None:
+    import json
+
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from app.agents.kernel.result import result_payload
+    from app.core.config import get_settings
+
+    msgs = [
+        AIMessage(content="今天热量 999 千卡"),
+        ToolMessage(content='{"calories": 100}', name="nutrition_summary", tool_call_id="1"),
+    ]
+    on = result_payload({"messages": msgs, "intent": "nutrition"}, "")
+    assert "以系统查询结果为准" in on["answer"]
+    # 显式开关可关闭数字核验（默认开启，行为不变）
+    monkeypatch.setattr(get_settings(), "assistant_ground_answer", False)
+    off = result_payload({"messages": msgs, "intent": "nutrition"}, "")
+    assert off["answer"] == "今天热量 999 千卡"
+    # 账本 commit 段从写工具 ToolMessage 提取（只作观测）
+    commit_msg = ToolMessage(
+        content=json.dumps({"committed": True, "name": "delete_meal", "result": {"ok": True}}),
+        name="delete_meal",
+        tool_call_id="2",
+    )
+    out = result_payload({"messages": [AIMessage(content="已删除。"), commit_msg], "intent": "meals"}, "")
+    commit = out["meta"]["decision"]["commit"]
+    assert commit["name"] == "delete_meal"
+    assert commit["committed"] is True
+
+
 def test_step_events_cover_understand_and_agent(monkeypatch) -> None:
     from langchain_core.messages import HumanMessage
 

@@ -16,7 +16,7 @@ from langchain_core.tools import BaseTool
 from langgraph.types import interrupt
 
 from app.agents.runtime import invoke_tool, last_user_text
-from app.agents.write_const import WRITE_LABELS, WRITE_TOOLS
+from app.agents.writes.contract import WRITE_LABELS, WRITE_TOOLS
 from app.agents.writes.policy import (
     _MEAL_NOT_LOG,
     cached_write_decision,
@@ -52,82 +52,12 @@ from app.agents.writes.extract import (
     rule_extract,
 )
 from app.infra.cache import cache_delete, cache_get, cache_set
+from app.agents.writes.contract import tool_args, validate_write_args
 from app.agents.writes.messages import _ASK, _SUCCESS_OK, _ask, _card, _cards, _tools
 from app.agents.writes.prepare import prepare_write
 from app.tools.draft import last_plan_draft, remember_plan_draft
 
 logger = logging.getLogger("assistant.write")
-
-
-class _ItemId(BaseModel):
-    # 冰箱更新和删除共用正整数主键约束，页面 seq 或删除件数不能通过该模型冒充 item_id。
-    item_id: int = Field(gt=0)
-
-
-class _MealId(BaseModel):
-    # meal_id 定位真实餐次，可选 meal_type 只用于复刻目标餐次。
-    meal_id: int = Field(gt=0)
-    meal_type: str | None = None
-
-
-class _AddFridge(BaseModel):
-    # 添加卡只需要业务字段，数据库 id 由创建后产生；缺省位置/分类也是可编辑预览值。
-    name: str = Field(min_length=1)
-    quantity: str = "1"
-    location: str = "冷藏"
-    category: str = "其他"
-    expiry_date: str | None = None
-
-
-class _LogMeal(BaseModel):
-    # foods 在函数内另查空列表，meal_type 缺省午餐与规则抽取默认一致。
-    foods: list[dict[str, Any]]
-    meal_type: str = "lunch"
-
-
-def validate_write_args(name: str, args: dict[str, Any]) -> dict[str, Any] | None:
-    # 用户编辑确认卡后必须重新校验，不能信任 interrupt 前生成参数仍然完整有效。
-    try:
-        if name in {"delete_fridge_item", "update_fridge_item"}:
-            # int 转换兼容前端数字字符串，Pydantic gt=0 再拒绝空值、零和负数。
-            parsed = {**args, "item_id": int(args.get("item_id"))}
-            _ItemId.model_validate({"item_id": parsed["item_id"]})
-            return parsed
-        if name in {"delete_meal", "clone_meal"}:
-            parsed = {**args, "meal_id": int(args.get("meal_id"))}
-            _MealId.model_validate(parsed)
-            return parsed
-        if name == "add_fridge_item":
-            return _AddFridge.model_validate(args).model_dump()
-        if name == "log_meal":
-            data = _LogMeal.model_validate(args)
-            # 空食物列表不能生成一条“吃了但没吃任何东西”的账本记录。
-            if not data.foods:
-                return None
-            return data.model_dump()
-        if name == "save_meal_plan":
-            draft = args.get("draft")
-            # 兼容前端把草稿序列化为 JSON 字符串的编辑结果。
-            if isinstance(draft, str):
-                draft = json.loads(draft)
-            # days 是方案草稿的基本结构，缺失时不允许保存空方案。
-            if not (isinstance(draft, dict) and draft.get("days")):
-                return None
-            return {"draft": draft}
-        if name == "apply_replace_plan_item":
-            item_id = int(args.get("item_id"))
-            draft = args.get("draft")
-            if isinstance(draft, str):
-                draft = json.loads(draft)
-            if item_id <= 0 or not (isinstance(draft, dict) and draft.get("dish_name")):
-                return None
-            # 替换参数只保留已保存方案项 id 和预览草稿，避免额外编辑字段透传。
-            return {"item_id": item_id, "draft": draft}
-        # 其它动作保留参数字典，由对应业务工具继续执行自己的字段校验。
-        return dict(args)
-    except (TypeError, ValueError, ValidationError, json.JSONDecodeError):
-        # None 是统一拒绝信号，run_write 会终止本次写入而不是尝试部分参数。
-        return None
 
 
 def _audit_write(state: dict[str, Any], name: str, args: dict[str, Any], result: Any) -> None:
@@ -335,39 +265,10 @@ async def _commit_fridge_delete(
         return _halt("这项修改暂时无法执行。")
     try:
         # _tool_args 只保留删除所需主键，确认卡里的额外字段不会透传到原始工具。
-        result = await invoke_tool(tool, _tool_args("delete_fridge_item", args))
+        result = await invoke_tool(tool, tool_args("delete_fridge_item", args))
     except Exception:  # noqa: BLE001
         return _halt("这项修改没有写进去，请稍后再试。")
     return _done("delete_fridge_item", result, _success_text("delete_fridge_item", args, result))
-
-
-def _tool_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    # 提交前按动作重建白名单参数，兼顾前端编辑结果和内部草稿，避免无关字段进入业务工具。
-    if name == "save_weekly_report":
-        # 周报由服务端按当前用户重新统计，确认卡编辑不能注入其它参数。
-        return {}
-    if name == "delete_fridge_item":
-        return {"item_id": int(args["item_id"])}
-    if name == "delete_meal":
-        return {"meal_id": int(args["meal_id"])}
-    if name == "clone_meal":
-        out = {"meal_id": int(args["meal_id"])}
-        # 可选目标餐次只有非空时才透传，否则业务工具保持原语义。
-        if args.get("meal_type"):
-            out["meal_type"] = args["meal_type"]
-        return out
-    if name == "save_meal_plan":
-        draft = args.get("draft")
-        if isinstance(draft, str):
-            draft = json.loads(draft)
-        return {"draft": draft}
-    if name == "apply_replace_plan_item":
-        draft = args.get("draft")
-        if isinstance(draft, str):
-            draft = json.loads(draft)
-        return {"item_id": int(args["item_id"]), "draft": draft}
-    # 档案、添加和记餐等保留已验证参数字典。
-    return dict(args)
 
 
 async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, Any]:
@@ -462,7 +363,7 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
         return _halt("这项修改暂时无法执行。")
     try:
         # 这是普通写路径唯一实际落库调用点，位于 interrupt、决策和参数校验之后。
-        result = await invoke_tool(tool, _tool_args(name, args))
+        result = await invoke_tool(tool, tool_args(name, args))
     except Exception:  # noqa: BLE001
         # 工具异常不外抛成模糊成功回答，明确告知未写入。
         return _halt("这项修改没有写进去，请稍后再试。")

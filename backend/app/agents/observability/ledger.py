@@ -45,6 +45,7 @@ def ledger_for_result(
     *,
     claimed_without_commit: bool = False,
     prelude_leaked: bool = False,
+    commit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """从本轮图状态构造账本；任何异常都返回空字典，绝不影响回答。"""
     try:
@@ -85,6 +86,7 @@ def ledger_for_result(
                 "tool_calls": list(tool_calls) if isinstance(tool_calls, list) else [],
                 "ms": 0,
             },
+            commit=commit,
             guard={
                 "claimed_without_commit": bool(claimed_without_commit),
                 "prelude_leaked": bool(prelude_leaked),

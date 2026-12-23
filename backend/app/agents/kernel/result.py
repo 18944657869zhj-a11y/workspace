@@ -10,6 +10,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, ToolMessage
 
 from app.agents.observability.ledger import ledger_for_result
+from app.core.config import get_settings
 from app.agents.safety.verifier import ground_answer
 from app.agents.writes.contract import WRITE_TOOLS
 
@@ -92,6 +93,28 @@ def claimed_write_without_commit(answer: str, messages: list[Any]) -> bool:
     return True
 
 
+def _write_commit_info(messages: list[Any]) -> dict[str, Any] | None:
+    """从最后一个写工具 ToolMessage 提取提交观测信息（仅观测，不参与守卫判断）。"""
+    for msg in reversed(messages or []):
+        if not isinstance(msg, ToolMessage):
+            continue
+        name = str(getattr(msg, "name", "") or "")
+        if name not in WRITE_TOOLS:
+            continue
+        raw = msg.content if isinstance(msg.content, str) else str(msg.content)
+        try:
+            data = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and "committed" in data:
+            return {
+                "name": data.get("name") or name,
+                "committed": bool(data.get("committed")),
+                "result": data.get("result") if data.get("committed") else data.get("message"),
+            }
+    return None
+
+
 def result_payload(
     result: dict[str, Any],
     previous_workflow: str,
@@ -108,11 +131,15 @@ def result_payload(
     # 完成态守卫：模型可能自报「已记录」，但本轮没有结构化提交证据就一律不认。
     if claimed:
         answer = "我还没有执行这项修改。请确认要添加、修改或删除什么，我会先给你确认卡。"
-    grounded = ground_answer(answer, messages)
+    grounded = ground_answer(answer, messages) if get_settings().assistant_ground_answer else answer
+    commit = _write_commit_info(messages)
     # 决策账本随 meta 返回；观测构造失败时不影响回答与既有字段（观测不参与决策/守卫）。
     try:
         decision = ledger_for_result(
-            result, claimed_without_commit=claimed, prelude_leaked=prelude_leaked
+            result,
+            claimed_without_commit=claimed,
+            prelude_leaked=prelude_leaked,
+            commit=commit,
         )
     except Exception:  # noqa: BLE001
         decision = {}

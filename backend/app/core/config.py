@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     langfuse_base_url: str = "http://localhost:3000"
     # 助手调试开关：开启后推送 step 事件（默认关，观测默认 no-op）
     debug_assistant: bool = False
+    # 回答数字核验开关：默认开启，行为与原实现一致；排查/对比时可关闭
+    assistant_ground_answer: bool = True
     # 单节点内 agent_model ⇄ agent_tools 的最大轮次上限
     agent_max_rounds: int = 6
 

@@ -991,6 +991,8 @@ def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
         assert "西红柿" in left
         guard = out["meta"]["decision"]["guard"]
         assert guard["claimed_without_commit"] is True
+        commit = out["meta"]["decision"]["commit"]
+        assert commit["committed"] is False
     finally:
         db.close()
         engine.dispose()
