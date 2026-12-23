@@ -8,10 +8,9 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class AssistantChatIn(BaseModel):
-    """普通对话与流式对话共用的请求体；intent 可强制指定意图用于调试/前端直达。"""
+    """普通对话与流式对话共用的请求体；意图由助手自动判定，不接受外部强制指定。"""
 
     message: str = Field(min_length=1, max_length=500)
-    intent: str | None = Field(default=None, max_length=40)
     # 会话隔离：与 JWT user_id 一起构成账本与 checkpoint 键；不传则服务端新建
     session_id: str | None = Field(default=None, max_length=80)
     # 兼容旧字段名

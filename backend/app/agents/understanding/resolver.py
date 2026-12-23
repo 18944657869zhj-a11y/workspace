@@ -89,15 +89,11 @@ def _resolve_from_previous(intent: str, previous_workflow: str, text: str) -> st
 def _resolve_turn(
     message: str,
     *,
-    forced: str | None = None,
     previous_workflow: str = "",
     draft: dict[str, Any] | None = None,
 ) -> IntentDecision:
-    """本轮意图：强制意图 > 硬边界 > 黏性 > BERT > qwen 分类 > 主模型兜底。"""
+    """本轮意图：硬边界 > 黏性 > BERT > qwen 分类 > 主模型兜底。"""
     text = (message or "").strip()
-    # 前端强制意图（API 兼容字段）仍合法生效，但标记 source=forced 便于观测其占比。
-    if forced and forced in INTENTS:
-        return IntentDecision(intent=forced, source="forced", reason="forced_intent")
     if not text:
         return IntentDecision(
             intent="guide", source="default", degraded=True, degraded_detail="empty_message"
@@ -241,7 +237,6 @@ def _resolve_turn(
 def resolve_turn(
     message: str,
     *,
-    forced: str | None = None,
     previous_workflow: str = "",
     draft: dict[str, Any] | None = None,
 ) -> IntentDecision:
@@ -249,9 +244,7 @@ def resolve_turn(
     import time
 
     started = time.perf_counter()
-    decision = _resolve_turn(
-        message, forced=forced, previous_workflow=previous_workflow, draft=draft
-    )
+    decision = _resolve_turn(message, previous_workflow=previous_workflow, draft=draft)
     try:
         from app.agents.observability import metrics
 

@@ -8,7 +8,7 @@
 
 | 测试文件 | 产品契约（必须保持绿） | 规则实现快照（可随重构改写） |
 | --- | --- | --- |
-| `tests/test_assistant_intent.py` | `forced_intent` 优先级（`:31-32`）、`previous_workflow` 形参可用（`:35-37`）、确认句/质疑句粘住原写流程的行为（`:40-49`） | `rule_route` 22 行断言（`:6-29`）→ 按第 2 节两栏处理 |
+| `tests/test_assistant_intent.py` | `previous_workflow` 形参可用、确认句/质疑句粘住原写流程的行为（原 `forced_intent` 优先级契约已在阶段 4 随强制意图通道一并删除，改为断言 `forced` 形参不存在） | `rule_route` 22 行断言（`:6-29`）→ 按第 2 节两栏处理 |
 | `tests/test_assistant_write.py` | 确认卡准备/校验/提交/补偿、批量删除、编辑参数重校验、`_ASK` 追问、冰箱对账 | `write_action` / `is_bare_ingredient` 正则断言 |
 | `tests/test_assistant_hitl.py` | interrupt 卡片协议、approve/edit/reject、`_normalize_decisions`、meal_plan 强制 edit | 无 |
 | `tests/test_assistant_guard.py` | 注入拦截、`validate_write_args` 参数校验 | 无 |

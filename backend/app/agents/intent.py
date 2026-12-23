@@ -14,12 +14,10 @@ __all__ = ["INTENTS", "Intent", "RouteResult", "IntentDecision", "resolve_intent
 
 def resolve_intent(
     message: str,
-    forced: str | None = None,
     previous_workflow: str | None = None,
 ) -> str:
     """兼容接口：只返回意图字符串；完整决策请用 resolve_turn。"""
     return resolve_turn(
         message,
-        forced=forced,
         previous_workflow=previous_workflow or "",
     ).intent

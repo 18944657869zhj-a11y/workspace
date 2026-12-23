@@ -19,8 +19,6 @@ class AssistantState(AgentState):
     previous_workflow: NotRequired[str]  # 上一轮工作流，含糊跟进句可延续
     user_id: NotRequired[int]  # 当前登录用户，工具按此隔离数据
     session_id: NotRequired[str]  # 助手会话 id，checkpoint / 写草稿都按它隔离
-    # 前端强制意图（API 兼容字段，deprecated）：只作为 resolver 的 forced 输入，不再由预处理回填。
-    forced_intent: NotRequired[str | None]
     # 本轮唯一意图决策（IntentDecision.to_dict()）：由 understand 节点产出，下游只读不重算。
     intent_decision: NotRequired[dict[str, Any]]
     # agent_model ⇄ agent_tools 的多轮计数与工具调用序列（供账本与轮次上限使用）。

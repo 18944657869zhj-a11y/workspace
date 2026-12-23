@@ -90,7 +90,6 @@ async def _route_node(state: AssistantState) -> Command[str]:
         computed = await asyncio.to_thread(
             turn_decision,
             text,
-            forced=state.get("forced_intent"),
             previous_workflow=str(previous) if previous else "",
             user_id=int(state.get("user_id") or 0),
             session_id=str(state.get("session_id") or ""),

@@ -358,13 +358,12 @@ export async function askKnowledge(question, topK = 4) {
   return { offline: true, message: d?.message || '问答服务暂不可用' }
 }
 
-export async function askAssistant(message, intent = null, sessionId = null) {
+export async function askAssistant(message, sessionId = null) {
   const body = { message }
-  if (intent) body.intent = intent
   if (sessionId) body.session_id = sessionId
   const d = await post('/assistant/chat', body)
   if (d?.code === 0) return d.data
-  return { offline: true, answer: d?.message || '助手暂不可用', intent: intent || 'guide', sources: [] }
+  return { offline: true, answer: d?.message || '助手暂不可用', intent: 'guide', sources: [] }
 }
 
 export async function streamAssistant(message, sessionId, onEvent) {

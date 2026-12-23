@@ -53,7 +53,6 @@ def _last_user_text(messages: list[Any]) -> str:
 def turn_decision(
     text: str,
     *,
-    forced: str | None = None,
     previous_workflow: str = "",
     draft: dict[str, Any] | None = None,
     user_id: int = 0,
@@ -64,7 +63,6 @@ def turn_decision(
         draft = last_write_draft(user_id, session_id)
     return resolve_turn(
         text,
-        forced=forced,
         previous_workflow=previous_workflow,
         draft=draft,
     )
@@ -73,7 +71,6 @@ def turn_decision(
 def turn_intent(
     text: str,
     *,
-    forced: str | None = None,
     previous_workflow: str = "",
     user_id: int = 0,
     session_id: str = "",
@@ -81,7 +78,6 @@ def turn_intent(
     """兼容入口：返回意图字符串；新链路请用 turn_decision 拿完整决策。"""
     return turn_decision(
         text,
-        forced=forced,
         previous_workflow=previous_workflow,
         user_id=user_id,
         session_id=session_id,
@@ -97,7 +93,6 @@ async def understand_node(state: AssistantState) -> dict[str, Any]:
         computed = await asyncio.to_thread(
             turn_decision,
             text,
-            forced=state.get("forced_intent"),
             previous_workflow=previous,
             user_id=int(state.get("user_id") or 0),
             session_id=str(state.get("session_id") or ""),

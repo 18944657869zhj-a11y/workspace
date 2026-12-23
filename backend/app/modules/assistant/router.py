@@ -42,7 +42,6 @@ async def assistant_chat(
         data = await AssistantService(session, _checkpointer(request)).chat(
             user_id=user.id,
             message=payload.message.strip(),
-            forced_intent=payload.intent,
             session_id=payload.session_id,
         )
     # 可能被 interrupt 打断返回 interrupted=True，由前端弹确认卡
@@ -71,7 +70,6 @@ async def assistant_chat_stream(
             async for event in AssistantService(session, checkpointer).chat_stream(
                 user_id=user.id,
                 message=message,
-                forced_intent=payload.intent,
                 session_id=sid,
             ):
                 # SSE 的 event 名取事件里的 type（delta / interrupt / result / done），缺省为 message

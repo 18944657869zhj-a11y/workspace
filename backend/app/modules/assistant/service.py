@@ -132,7 +132,6 @@ class AssistantService:
         self,
         user_id: int,
         message: str,
-        forced_intent: str | None,
         session_id: str | None,
     ) -> dict[str, Any]:
         """准备一轮对话：定位会话、拼装模型消息、守卫越权与敏感输入，并落库用户问题。"""
@@ -147,9 +146,6 @@ class AssistantService:
         window_src = history or cached["messages"]
 
         profile = ProfileService(self.session).get_profile(user_id)
-        intent_hint = forced_intent or ""
-        # 指南类问答不需要个人偏好和长期记忆，避免无关上下文污染回答
-        need_pref = intent_hint != "guide"
         window = window_messages(window_src)
         # 中断后续跑：账本里可能已有本轮用户问题，避免窗口里再拼一遍
         if window and window[-1].get("role") == "user" and window[-1].get("content") == message:
@@ -159,12 +155,10 @@ class AssistantService:
             user_text=message,
             safety_text=profile_safety_text(profile),
             summary=row.summary if needs_summary(len(history)) or bool(row.summary) else "",
-            preference_text=profile_preference_text(profile) if need_pref else "",
+            preference_text=profile_preference_text(profile),
             memory_text=memories_text(
                 [{"kind": m.kind, "content": m.content} for m in self.repo.list_memories(user_id)]
-            )
-            if need_pref
-            else "",
+            ),
         )
         # 把最近窗口中的指代/省略改写进当前用户消息，提升检索与意图判断准确度
         packed = rewrite_packed_user(packed, window)
@@ -260,13 +254,12 @@ class AssistantService:
         self,
         user_id: int,
         message: str,
-        forced_intent: str | None = None,
         session_id: str | None = None,
     ) -> dict[str, Any]:
         """非流式对话入口；返回普通回答或带确认卡的 interrupted 响应。"""
         if session_id:
             await self._ensure_no_pending(user_id, session_id)
-        ctx = self._begin_turn(user_id, message, forced_intent, session_id)
+        ctx = self._begin_turn(user_id, message, session_id)
         row = ctx["row"]
         cached = ctx["cached"]
         # 工作流状态优先取数据库列，缺失时回落缓存，兼容旧会话
@@ -274,7 +267,6 @@ class AssistantService:
             user_id=user_id,
             session_id=row.id,
             packed_messages=ctx["packed"],
-            forced_intent=forced_intent,
             tools=ctx["tools"],
             previous_workflow=row.previous_workflow or cached.get("previous_workflow") or "",
             active_workflow=row.active_workflow or cached.get("active_workflow") or "",
@@ -297,13 +289,12 @@ class AssistantService:
         self,
         user_id: int,
         message: str,
-        forced_intent: str | None = None,
         session_id: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """SSE 流式对话入口：逐段吐 delta，落库后发 result 与 done。"""
         if session_id:
             await self._ensure_no_pending(user_id, session_id)
-        ctx = self._begin_turn(user_id, message, forced_intent, session_id)
+        ctx = self._begin_turn(user_id, message, session_id)
         row = ctx["row"]
         cached = ctx["cached"]
         result: dict[str, Any] = {}
@@ -312,7 +303,6 @@ class AssistantService:
             user_id=user_id,
             session_id=row.id,
             packed_messages=ctx["packed"],
-            forced_intent=forced_intent,
             tools=ctx["tools"],
             previous_workflow=row.previous_workflow or cached.get("previous_workflow") or "",
             active_workflow=row.active_workflow or cached.get("active_workflow") or "",

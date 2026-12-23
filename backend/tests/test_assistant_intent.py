@@ -14,12 +14,13 @@ def _no_bert(monkeypatch) -> None:
     monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: None)
 
 
-def test_forced_intent_wins(monkeypatch) -> None:
+def test_forced_intent_param_removed(monkeypatch) -> None:
     _no_bert(monkeypatch)
-    decision = resolve_turn("随便问问", forced="fridge_status")
-    assert decision.intent == "fridge_status"
-    assert decision.source == "forced"
-    assert resolve_intent("随便问问", forced="fridge_status") == "fridge_status"
+    import inspect
+
+    # 阶段 4 清理：强制意图通道已整体删除，解析器与兼容门面都不再接受 forced 参数。
+    assert "forced" not in inspect.signature(resolve_turn).parameters
+    assert "forced" not in inspect.signature(resolve_intent).parameters
 
 
 def test_boundary_precedes_model(monkeypatch) -> None:
@@ -281,7 +282,6 @@ def test_prepare_run_has_no_decision_entry(monkeypatch) -> None:
             user_id=1,
             session_id="",
             packed_messages=[{"role": "user", "content": "帮我把西红柿删了"}],
-            forced_intent=None,
             tools=[],
             previous_workflow="",
             active_workflow="",
@@ -289,10 +289,10 @@ def test_prepare_run_has_no_decision_entry(monkeypatch) -> None:
             thread_id="1:no-decision",
         )
     )
-    # prepare_run 不再判定意图、不再回填 forced_intent / intent_decision。
+    # prepare_run 不再判定意图、不再回填 intent_decision / forced_intent。
     assert "intent_decision" not in payload
     assert "intent" not in payload
-    assert payload["forced_intent"] is None
+    assert "forced_intent" not in payload
 
 
 def test_ledger_failure_does_not_break_answer(monkeypatch) -> None:
