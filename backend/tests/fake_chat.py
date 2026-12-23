@@ -9,7 +9,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from app.agents.write_detect import fridge_delete_followup, write_action
+from app.agents.writes.policy import fridge_delete_followup, write_action
 
 # 测试桩用的确定性意图表：不再依赖规则路由，避免改写/测试耦合路由实现。
 _TEST_INTENTS = {

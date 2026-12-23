@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.agents.memory import allow_memory_write, filter_messages_for_summary, memory_conflicts_profile
+from app.agents.memory.memory import allow_memory_write, filter_messages_for_summary, memory_conflicts_profile
 from app.core.logging import get_logger
 from app.llm.json import invoke_structured
 

@@ -7,7 +7,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool
 
-from app.agents.runtime import invoke_tool
+from app.agents.kernel.runtime import invoke_tool
 from app.agents.writes.extract import (
     llm_extract,
     merge_extract,

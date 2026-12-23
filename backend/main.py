@@ -12,7 +12,7 @@ from socket import create_connection
 from typing import Any
 from urllib.parse import urlparse
 
-from app.agents.intent_bert import warmup_bert
+from app.agents.understanding.intent_bert import warmup_bert
 from app.llm.chat import warmup_fast_chat_model
 from app.rag.vector_store import warmup_embeddings
 from app.common.exceptions import AppException

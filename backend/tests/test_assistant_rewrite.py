@@ -1,4 +1,4 @@
-from app.agents.rewrite import needs_rewrite, rewrite_packed_user, rewrite_user_turn
+from app.agents.understanding.rewrite import needs_rewrite, rewrite_packed_user, rewrite_user_turn
 
 
 def test_complete_weight_command_skips_rewrite() -> None:
@@ -32,7 +32,7 @@ def test_anaphoric_delete_needs_rewrite_even_when_rule_route_hits() -> None:
 
 
 def test_anaphoric_delete_rewrites_to_full_command(monkeypatch) -> None:
-    from app.agents.rewrite import RewriteOut
+    from app.agents.understanding.rewrite import RewriteOut
 
     history = [
         {"role": "user", "content": "冰箱里有什么临期的"},
@@ -49,7 +49,7 @@ def test_anaphoric_delete_rewrites_to_full_command(monkeypatch) -> None:
 def test_rewrite_uses_model_and_keeps_original_on_failure(monkeypatch) -> None:
     history = [{"role": "user", "content": "我想改体重"}]
 
-    from app.agents.rewrite import RewriteOut
+    from app.agents.understanding.rewrite import RewriteOut
 
     monkeypatch.setattr(
         "app.agents.understanding.rewrite.invoke_structured",
@@ -70,7 +70,7 @@ def test_rewrite_respects_changed_flag_and_keeps_ingredient_name(monkeypatch) ->
         {"role": "user", "content": "冰箱里有什么临期的?"},
         {"role": "assistant", "content": "你的冰箱目前是空的，可以告诉我你想添加的食材。"},
     ]
-    from app.agents.rewrite import RewriteOut
+    from app.agents.understanding.rewrite import RewriteOut
 
     monkeypatch.setattr(
         "app.agents.understanding.rewrite.invoke_structured",

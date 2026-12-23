@@ -6,9 +6,9 @@ import asyncio
 
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from app.agents.runtime import last_ai_text as _last_ai_text
-from app.agents.runtime import sources_from_tools as _sources_from_tools
-from app.agents.runtime import visible_stream_text
+from app.agents.kernel.runtime import last_ai_text as _last_ai_text
+from app.agents.kernel.runtime import sources_from_tools as _sources_from_tools
+from app.agents.kernel.runtime import visible_stream_text
 
 
 def test_last_ai_text_skips_tool_call_message() -> None:
@@ -69,7 +69,7 @@ def test_build_graph_is_single_agent_and_reuses_saver() -> None:
 
 
 def _run_plain(text: str, *, active_workflow: str = "") -> dict:
-    from app.agents.runtime import run_assistant
+    from app.agents.kernel.runtime import run_assistant
     from langgraph.checkpoint.memory import InMemorySaver
 
     return asyncio.run(

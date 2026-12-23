@@ -262,3 +262,15 @@ def resolve_turn(
     except Exception:  # noqa: BLE001
         pass
     return decision
+
+
+
+def resolve_intent(
+    message: str,
+    previous_workflow: str | None = None,
+) -> str:
+    """兼容接口：只返回意图字符串；完整决策请用 resolve_turn。"""
+    return resolve_turn(
+        message,
+        previous_workflow=previous_workflow or "",
+    ).intent

@@ -1,20 +1,300 @@
-"""对话编排门面：统一装配单 agent 图，图实现见 kernel/graph.py。"""
+"""对话编排：装配单 agent 图（understand → safety_gate → prefetch → agent_model ⇄ agent_tools）。
+
+本文件是唯一的编排入口，保留给后续扩展多 agent 编排（子图/路由/并行 agent）使用；
+图只编译一次并按 checkpointer 复用，工具不在编译期绑定，节点每轮从 ContextVar 现取当前用户工具。
+"""
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+import asyncio
+import json
+from typing import Any
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langgraph.errors import GraphInterrupt
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 
-from app.agents.kernel.graph import GRAPH_CACHE, build_graph, turn_decision, turn_intent
+from app.llm.chat import get_chat_model
+from app.agents.kernel.context import bind_call, current_tools
+from app.agents.kernel.state import AssistantState
+from app.agents.observability.events import step
+from app.agents.safety.responses import LABEL_TEXT, NO_PENDING_TEXT, REFUSE_TEXT
+from app.agents.skills.loader import system_prompt
+from app.agents.skills.prefetch import load_intent_facts
+from app.agents.skills.registry import SKILL_BY_INTENT, tools_for
+from app.agents.observability.spans import annotate, span
+from app.agents.understanding.resolver import IntentDecision, resolve_turn
+from app.agents.writes.flow import last_write_draft
+from app.agents.writes.contract import WRITE_FLOWS
+from app.agents.writes.policy import is_ack_confirmation
+from app.core.config import get_settings
 
-# 兼容旧测试：与 kernel.graph 共用同一缓存字典。
+# 已编译图缓存：新/旧图分开，key = (mode, checkpointer 对象 id)。图不持有用户工具。
+GRAPH_CACHE: dict[Any, Any] = {}
+
+
+def _cache_key(mode: str, checkpointer: Any) -> tuple[str, int]:
+    # saver 参与编译与检查点命名空间，不能跨不同 saver 实例复用同一张已编译图。
+    return (mode, id(checkpointer) if checkpointer is not None else 0)
+
+
+def _last_user_text(messages: list[Any]) -> str:
+    """从消息列表倒序取最后一条用户话；没有则返回空串。"""
+    for msg in reversed(messages or []):
+        if isinstance(msg, HumanMessage):
+            content = msg.content
+            return content if isinstance(content, str) else str(content)
+    return ""
+
+
+def turn_decision(
+    text: str,
+    *,
+    previous_workflow: str = "",
+    draft: dict[str, Any] | None = None,
+    user_id: int = 0,
+    session_id: str = "",
+) -> IntentDecision:
+    """本轮唯一意图决策：读取未完成写草稿后交给 understanding.resolver，一轮只判一次。"""
+    if draft is None and session_id:
+        draft = last_write_draft(user_id, session_id)
+    return resolve_turn(
+        text,
+        previous_workflow=previous_workflow,
+        draft=draft,
+    )
+
+
+def turn_intent(
+    text: str,
+    *,
+    previous_workflow: str = "",
+    user_id: int = 0,
+    session_id: str = "",
+) -> str:
+    """兼容入口：返回意图字符串；新链路请用 turn_decision 拿完整决策。"""
+    return turn_decision(
+        text,
+        previous_workflow=previous_workflow,
+        user_id=user_id,
+        session_id=session_id,
+    ).intent
+
+
+async def understand_node(state: AssistantState) -> dict[str, Any]:
+    """理解入口：全图唯一一次意图判定，结果写入 state.intent_decision 供下游只读。"""
+    previous = str(state.get("active_workflow") or state.get("previous_workflow") or "")
+    text = _last_user_text(list(state.get("messages") or []))
+    # 意图判定含同步 BERT 推理与模型调用，放到线程里避免堵住事件循环。
+    with span("assistant.understand") as sp:
+        computed = await asyncio.to_thread(
+            turn_decision,
+            text,
+            previous_workflow=previous,
+            user_id=int(state.get("user_id") or 0),
+            session_id=str(state.get("session_id") or ""),
+        )
+        decision = computed.to_dict()
+        annotate(
+            sp,
+            {
+                "intent": decision.get("intent"),
+                "source": decision.get("source"),
+                "confidence": decision.get("confidence"),
+                "degraded": decision.get("degraded"),
+            },
+        )
+    intent = str(decision["intent"])
+    step("understand", intent=intent, source=str(decision.get("source") or ""))
+    bind_call(tools=None, state={**dict(state), "intent": intent, "active_workflow": intent})
+    return {
+        "previous_workflow": previous,
+        "active_workflow": intent,
+        "intent": intent,
+        "intent_decision": decision,
+    }
+
+
+async def safety_gate_node(state: AssistantState) -> Command:
+    """安全闸门：固定响应（医疗拒答/配料表/无卡确认句）不进入模型，其余放行。"""
+    intent = str(state.get("intent") or "")
+    spec = SKILL_BY_INTENT.get(intent)
+    if spec is not None and spec.fixed_response:
+        text = REFUSE_TEXT if spec.fixed_response == "refuse_or_handoff" else LABEL_TEXT
+        return Command(update={"messages": [AIMessage(content=text)]}, goto=END)
+    text = _last_user_text(list(state.get("messages") or []))
+    # 确认句兜底：能到本节点说明 checkpointer 上没有待 resume 的 interrupt。
+    if is_ack_confirmation(text) and intent in WRITE_FLOWS:
+        return Command(update={"messages": [AIMessage(content=NO_PENDING_TEXT)]}, goto=END)
+    if spec is not None and spec.prefetch:
+        return Command(goto="prefetch")
+    return Command(goto="agent_model")
+
+
+async def prefetch_node(state: AssistantState) -> dict[str, Any]:
+    """声明式预取：按技能注册表取本轮事实，结果并入共享 messages。"""
+    intent = str(state.get("intent") or "")
+    tools = current_tools_list()
+    # 预取工具从会话上下文取 user_id，必须先把本轮 state 绑上。
+    bind_call(state=dict(state), tools=tools)
+    spec = SKILL_BY_INTENT.get(intent)
+    step("prefetch", intent=intent)
+    tool_names = [step_item.tool for step_item in (spec.prefetch if spec else ())]
+    with span(f"assistant.prefetch.{intent}", tools=tool_names) as sp:
+        out = await load_intent_facts(intent, state, tools)
+        annotate(sp, {"ok": True})
+    prefetch_meta = {"tools": tool_names, "ok": True, "ms": 0}
+    return {**out, "prefetch": prefetch_meta}
+
+
+async def agent_model_node(state: AssistantState) -> dict[str, Any]:
+    """单 agent 模型节点：按 intent 取技能 prompt 与工具白名单，现取本轮工具后 bind_tools。"""
+    intent = str(state.get("intent") or "")
+    all_tools = current_tools_list()
+    tools = tools_for(intent, all_tools)
+    bind_call(state=dict(state), tools=all_tools)
+    skill_tools = [tool.name for tool in tools]
+    rounds = int(state.get("agent_rounds") or 0)
+    max_rounds = max(1, int(get_settings().agent_max_rounds))
+    if rounds >= max_rounds:
+        # 轮次上限生效：直接给收尾文案，不再继续调用模型或工具。
+        return {
+            "messages": [AIMessage(content="本轮工具调用次数已达上限，我先停在这里，你可以继续补充需求。")],
+            "skill_tools": skill_tools,
+        }
+    model = get_chat_model()
+    if tools:
+        model = model.bind_tools(tools)
+    prompt = system_prompt(intent)
+    history = list(state.get("messages") or [])
+    messages: list[Any] = ([SystemMessage(content=prompt)] if prompt else []) + history
+    step("agent", intent=intent, round=rounds + 1)
+    response = await model.ainvoke(messages)
+    return {
+        "messages": [response],
+        "agent_rounds": rounds + 1,
+        "skill_tools": skill_tools,
+    }
+
+
+def _record_metric(name: str, value: int = 1) -> None:
+    try:
+        from app.agents.observability import metrics
+
+        metrics.record(name, value)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_tool(name: str, guarded: bool) -> None:
+    _record_metric(f"tool.hit.{name or 'unknown'}")
+    if guarded:
+        _record_metric("tool.guarded")
+
+
+async def agent_tools_node(state: AssistantState) -> dict[str, Any]:
+    """工具节点：入口硬性刷新本轮 state/tools，逐个执行 tool_call 并生成 ToolMessage。"""
+    tools = current_tools_list()
+    # 硬性前置：已退出 agent_model 的上下文，不能指望 ContextVar 还指向本轮 state 与工具。
+    bind_call(state=dict(state), tools=tools)
+    messages = list(state.get("messages") or [])
+    last = messages[-1] if messages else None
+    calls = list(getattr(last, "tool_calls", None) or [])
+    allowed = {tool.name: tool for tool in tools_for(str(state.get("intent") or ""), tools)}
+    results: list[ToolMessage] = []
+    call_log = list(state.get("agent_tool_calls") or [])
+    for call in calls:
+        name = str(call.get("name") or "")
+        raw_args = call.get("args")
+        args = raw_args if isinstance(raw_args, dict) else {}
+        call_id = str(call.get("id") or "")
+        tool = allowed.get(name)
+        guarded = bool((getattr(tool, "metadata", None) or {}).get("guarded")) if tool else False
+        step("tool", name=name, guarded=guarded)
+        _record_tool(name, guarded)
+        with span(f"assistant.tool.{name or 'unknown'}", guarded=guarded) as sp:
+            ok = True
+            if tool is None:
+                ok = False
+                content = json.dumps({"error": f"工具不可用: {name}"}, ensure_ascii=False)
+            else:
+                try:
+                    raw = await tool.ainvoke(args)
+                    content = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str)
+                except GraphInterrupt:
+                    # interrupt 必须冒泡给 LangGraph 暂停保存 checkpoint，不能被吞成错误 ToolMessage。
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    ok = False
+                    _record_metric("tool.error")
+                    content = json.dumps({"error": str(exc)}, ensure_ascii=False, default=str)
+            annotate(sp, {"ok": ok})
+        results.append(ToolMessage(content=content, name=name, tool_call_id=call_id))
+        call_log.append({"name": name, "guarded": guarded})
+    return {"messages": results, "agent_tool_calls": call_log}
+
+
+def current_tools_list() -> list[Any]:
+    """读当前调用绑定的工具列表；独立函数便于测试替换 ContextVar 来源。"""
+    return current_tools()
+
+
+def _after_model(state: AssistantState) -> str:
+    messages = list(state.get("messages") or [])
+    last = messages[-1] if messages else None
+    if isinstance(last, AIMessage) and getattr(last, "tool_calls", None):
+        return "agent_tools"
+    return END
+
+
+def build_graph(tools: list[BaseTool] | None = None, checkpointer: Any = None):
+    """组装单 agent 图；按 saver 缓存，缓存命中也要刷新本轮工具绑定。"""
+    bind_call(tools=list(tools or []))
+    key = _cache_key("agent", checkpointer)
+    cached = GRAPH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    graph = StateGraph(AssistantState)
+    graph.add_node("understand", understand_node)
+    graph.add_node("safety_gate", safety_gate_node)
+    graph.add_node("prefetch", prefetch_node)
+    graph.add_node("agent_model", agent_model_node)
+    graph.add_node("agent_tools", agent_tools_node)
+    graph.add_edge(START, "understand")
+    graph.add_edge("understand", "safety_gate")
+    graph.add_edge("prefetch", "agent_model")
+    graph.add_conditional_edges(
+        "agent_model", _after_model, {"agent_tools": "agent_tools", END: END}
+    )
+    graph.add_edge("agent_tools", "agent_model")
+    compiled = graph.compile(checkpointer=checkpointer) if checkpointer is not None else graph.compile()
+    # 空工具图常用于直接调用或无工具测试，不缓存可避免污染之后同 saver 的正常请求。
+    if tools:
+        GRAPH_CACHE[key] = compiled
+    return compiled
+
+
+# 兼容旧入口名：orchestrator 是唯一编排入口，_GRAPH_CACHE 与 kernel.graph 共用同一缓存字典。
 _GRAPH_CACHE = GRAPH_CACHE
 
 
-def build_assistant_graph(tools: Sequence[BaseTool] | None = None, checkpointer: Any = None):
-    """组图入口：单 agent 图（understand → safety_gate → prefetch → agent_model ⇄ agent_tools）。"""
+def build_assistant_graph(tools: list[BaseTool] | None = None, checkpointer: Any = None):
+    """组图入口（对外统一名称）。"""
     return build_graph(list(tools or []), checkpointer)
 
 
-__all__ = ["build_assistant_graph", "turn_decision", "turn_intent", "_GRAPH_CACHE"]
+__all__ = [
+    "build_assistant_graph",
+    "build_graph",
+    "turn_decision",
+    "turn_intent",
+    "understand_node",
+    "safety_gate_node",
+    "prefetch_node",
+    "agent_model_node",
+    "agent_tools_node",
+    "get_chat_model",
+    "_GRAPH_CACHE",
+]

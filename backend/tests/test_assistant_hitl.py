@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.agents.runtime import interrupt_payload, snapshot_interrupts
+from app.agents.kernel.runtime import interrupt_payload, snapshot_interrupts
 from app.common.exceptions import AppException
 from app.infra.db import Base
 from app.infra import tables  # noqa: F401

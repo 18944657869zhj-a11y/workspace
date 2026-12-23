@@ -1,7 +1,7 @@
-from app.agents.guard import blocked_user_text
-from app.agents.intent import resolve_intent
-from app.agents.intent_bert import _bundle, warmup_bert
-from app.agents.write_flow import validate_write_args
+from app.agents.safety.guard import blocked_user_text
+from app.agents.understanding.resolver import resolve_intent
+from app.agents.understanding.intent_bert import _bundle, warmup_bert
+from app.agents.writes.flow import validate_write_args
 
 
 def test_guard_blocks_injection() -> None:

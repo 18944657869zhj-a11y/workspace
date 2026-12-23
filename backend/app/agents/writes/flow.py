@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.types import interrupt
 
-from app.agents.runtime import invoke_tool, last_user_text
+from app.agents.kernel.runtime import invoke_tool, last_user_text
 from app.agents.writes.contract import WRITE_LABELS, WRITE_TOOLS
 from app.agents.writes.policy import (
     _MEAL_NOT_LOG,

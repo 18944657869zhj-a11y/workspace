@@ -10,7 +10,7 @@ from typing import Any
 from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
-from app.agents.runtime import invoke_tool, last_user_text
+from app.agents.kernel.runtime import invoke_tool, last_user_text
 from app.agents.skills.registry import SKILL_BY_INTENT
 
 # 注入给专科的事实前缀：模型只能依据这些数字作答，禁止改写或补造

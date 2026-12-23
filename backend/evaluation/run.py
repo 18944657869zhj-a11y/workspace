@@ -68,7 +68,7 @@ def _predict(row: dict[str, Any]) -> str:
         if isinstance(decided, dict):
             return str(decided.get("intent") or "")
         return str(getattr(decided, "intent", "") or "")
-    from app.agents.intent import resolve_intent
+    from app.agents.understanding.resolver import resolve_intent
 
     return str(resolve_intent(text, previous_workflow=previous or None))
 

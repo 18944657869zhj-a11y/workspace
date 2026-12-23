@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.agents.runtime import invoke_tool
+from app.agents.kernel.runtime import invoke_tool
 from app.agents.writes.extract import match_plan_item, parse_meal_type
 from app.agents.writes.messages import _ask, _card
 from app.tools.draft import last_plan_draft, remember_plan_draft

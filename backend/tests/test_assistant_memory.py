@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.agents import memory as mem
-from app.agents.runtime import checkpoint_incomplete
+from app.agents.kernel.runtime import checkpoint_incomplete
 
 
 def test_session_key_includes_user_and_session() -> None:
@@ -128,7 +128,7 @@ def test_run_assistant_resumes_incomplete_checkpoint(monkeypatch) -> None:
 
     from langchain_core.messages import AIMessage
 
-    from app.agents.runtime import run_assistant
+    from app.agents.kernel.runtime import run_assistant
 
     calls: dict = {}
 
@@ -163,7 +163,7 @@ def test_run_assistant_clears_finished_checkpoint(monkeypatch) -> None:
 
     from langchain_core.messages import AIMessage
 
-    from app.agents.runtime import run_assistant
+    from app.agents.kernel.runtime import run_assistant
 
     calls: dict = {}
 

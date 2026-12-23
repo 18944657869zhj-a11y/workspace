@@ -10,9 +10,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.agents.kernel.streams import buffer_write_turn
-from app.agents.runtime import stream_assistant
-from app.agents.write_detect import decide_cache_key, is_query_turn, is_write_turn
-from app.agents.write_extract import (
+from app.agents.kernel.runtime import stream_assistant
+from app.agents.writes.policy import decide_cache_key, is_query_turn, is_write_turn
+from app.agents.writes.extract import (
     catalog_fridge_category,
     fridge_add_name,
     fridge_quantity,
@@ -23,7 +23,7 @@ from app.agents.write_extract import (
     relative_weight_kg,
     rule_extract,
 )
-from app.agents.write_flow import (
+from app.agents.writes.flow import (
     last_write_draft,
     prepare_write,
     remember_write_draft,
@@ -320,7 +320,7 @@ def test_prepare_add_followup_with_payload_and_forced_action() -> None:
 
 def test_profile_relative_weight_card_and_claim_guard() -> None:
     from app.infra.tables import UserProfile
-    from app.agents.runtime import claimed_write_without_commit
+    from app.agents.kernel.runtime import claimed_write_without_commit
 
     engine, db = _db()
     try:
@@ -390,7 +390,7 @@ def test_rule_extract_leaves_queries_without_write_action() -> None:
 def test_load_fridge_facts_without_model() -> None:
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    from app.agents.query_flow import load_intent_facts
+    from app.agents.skills.prefetch import load_intent_facts
 
     engine, db = _db()
     try:
@@ -449,7 +449,7 @@ def test_buffer_drops_prewrite_text_before_card(monkeypatch) -> None:
                 ]
             )
 
-    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: LeakModel())
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: LeakModel())
     engine, db = _db()
     try:
         user = User(username="leak_u", password_hash="x")
@@ -483,7 +483,7 @@ def test_buffer_drops_prewrite_text_before_card(monkeypatch) -> None:
 
 
 def test_buffer_write_turn_for_colloquial_delete() -> None:
-    import app.agents.runtime as runtime
+    import app.agents.kernel.runtime as runtime
 
     assert not hasattr(runtime, "should_hide_write_stream")
     # hide_write_stream 已改名迁入 kernel.streams：读 decision 判定缓冲，不重算意图。
@@ -503,7 +503,7 @@ def test_claimed_write_guard_requires_committed_marker() -> None:
 
     from langchain_core.messages import AIMessage, ToolMessage
 
-    from app.agents.runtime import claimed_write_without_commit
+    from app.agents.kernel.runtime import claimed_write_without_commit
 
     cancel_tool = ToolMessage(
         content=json.dumps(
@@ -552,7 +552,7 @@ def test_invoke_guarded_write_passes_committed_json(monkeypatch) -> None:
 def test_nutrition_and_kitchen_load_return_facts_only(monkeypatch) -> None:
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    from app.agents.query_flow import load_intent_facts
+    from app.agents.skills.prefetch import load_intent_facts
 
     monkeypatch.setattr("app.modules.nutrition.service.search", lambda *a, **k: [])
     monkeypatch.setattr("app.modules.kitchen.recipe_flow.search", lambda *a, **k: [])
@@ -597,7 +597,7 @@ def test_stream_write_interrupt_has_no_delta(monkeypatch) -> None:
 
     from tests.fake_chat import ScriptedChatModel
 
-    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ScriptedChatModel())
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: ScriptedChatModel())
 
     engine, db = _db()
     try:
@@ -753,7 +753,7 @@ def test_delete_followup_reopens_expired_card(monkeypatch) -> None:
 
     from tests.fake_chat import ScriptedChatModel
 
-    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ScriptedChatModel())
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: ScriptedChatModel())
 
     engine, db = _db()
     try:
@@ -837,10 +837,10 @@ def test_single_agent_graph_approve_commits(monkeypatch) -> None:
     """新图端到端：模型调 guarded 写工具 → interrupt → resume approve → 真落库。"""
     from langgraph.checkpoint.memory import InMemorySaver
 
-    from app.agents.runtime import resume_assistant
+    from app.agents.kernel.runtime import resume_assistant
     from tests.fake_chat import ScriptedChatModel
 
-    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ScriptedChatModel())
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: ScriptedChatModel())
     engine, db = _db()
     try:
         user = User(username="graph_approve", password_hash="x")
@@ -904,7 +904,7 @@ def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
     from langchain_core.outputs import ChatGeneration, ChatResult
     from langgraph.checkpoint.memory import InMemorySaver
 
-    from app.agents.runtime import resume_assistant
+    from app.agents.kernel.runtime import resume_assistant
 
     class ClaimModel(BaseChatModel):
         @property
@@ -938,7 +938,7 @@ def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
                 ]
             )
 
-    monkeypatch.setattr("app.agents.specialist.get_chat_model", lambda: ClaimModel())
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: ClaimModel())
     engine, db = _db()
     try:
         user = User(username="graph_cancel", password_hash="x")

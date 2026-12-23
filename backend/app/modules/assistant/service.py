@@ -29,15 +29,15 @@ from app.agents.memory import (
     save_session,
     window_messages,
 )
-from app.agents.runtime import (
+from app.agents.kernel.runtime import (
     pending_interrupt,
     resume_assistant,
     resume_assistant_stream,
     run_assistant,
     stream_assistant,
 )
-from app.agents.recall import reflect_memories, summarize_session
-from app.agents.rewrite import rewrite_packed_user
+from app.agents.memory.recall import reflect_memories, summarize_session
+from app.agents.understanding.rewrite import rewrite_packed_user
 from app.common.exceptions import AppException
 from app.common.sse import delta_event, done_event, interrupt_event, result_event
 from app.infra.db import session_scope
@@ -163,7 +163,7 @@ class AssistantService:
         # 把最近窗口中的指代/省略改写进当前用户消息，提升检索与意图判断准确度
         packed = rewrite_packed_user(packed, window)
 
-        from app.agents.guard import blocked_user_text
+        from app.agents.safety.guard import blocked_user_text
 
         # 落库前先做输入守卫，拦截越权医疗/危险请求
         blocked = blocked_user_text(message)
