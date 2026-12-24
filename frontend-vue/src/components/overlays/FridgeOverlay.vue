@@ -3,8 +3,12 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { closeOverlay, openOverlay, setStep, store } from '../../store'
 import { API_BASE, compressImage, loadFridge, localDate, post, put, safeJson } from '../../api'
 import { toast } from '../../ui'
+import { recordUsage } from '../../usage'
 import FridgeItemForm from '../FridgeItemForm.vue'
 import {
+  FRIDGE_CATEGORIES,
+  INGREDIENT_LOCATIONS,
+  LEFTOVER_CATEGORY,
   STATE_LABEL,
   expiryText,
   filterFridgeItems,
@@ -17,7 +21,7 @@ import {
   validateShelfLifeDays,
 } from '../../fridge-utils'
 
-const CATEGORIES = ['谷薯', '蔬果', '肉蛋', '豆奶', '剩菜', '其他']
+const CATEGORIES = FRIDGE_CATEGORIES
 const fridge = ref({ items: [], counts: {} })
 const searchKw = ref('')
 const filters = reactive({ category: '', location: '', expiry: '' })
@@ -113,6 +117,11 @@ const onPhoto = async (event) => {
     const d = await safeJson(`${API_BASE}/fridge/recognize`, { method: 'POST', body })
     if (d?.code !== 0) return toast(d?.message || '识别失败，可改用手动录入')
     if (!d.data?.items?.length) return toast('没有识别到物品，请换张照片或手动录入')
+    recordUsage('fridge', {
+      title: '拍照识别冰箱物品',
+      summary: `识别到 ${d.data.items.length} 件：${d.data.items.slice(0, 4).map((it) => it.name).join('、')}`,
+      payload: { action: 'recognize', items: d.data.items },
+    })
     openEditor(d.data.items, 'recognize')
   } finally {
     recognizing.value = false
@@ -224,6 +233,20 @@ const confirmDelete = async () => {
 const goCook = () => {
   const names = [...new Set(prepGroups.value.eligible.map((item) => item.name))]
   if (!names.length) return
+  recordUsage('fridge', {
+    title: '备菜单 · 带入烹饪助手',
+    summary: `${names.length} 种食材：${names.slice(0, 5).join('、')}`,
+    payload: {
+      action: 'prep',
+      items: prepGroups.value.eligible.map((item) => ({
+        name: item.name,
+        quantity: item.quantity,
+        location: item.location,
+        category: item.category,
+        expiry_date: item.expiry_date,
+      })),
+    },
+  })
   store.cookPrefill = names
   prepVisible.value = false
   checked.value = []
@@ -248,7 +271,7 @@ const goCook = () => {
           <div class="f-search"><input v-model="searchKw" placeholder="搜索名称、别名或备注"><span>🔍</span></div>
           <div class="f-filters">
             <select v-model="filters.category" aria-label="按类型筛选"><option value="">全部类型</option><option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option></select>
-            <select v-model="filters.location" aria-label="按位置筛选"><option value="">全部位置</option><option value="冷藏">冷藏</option><option value="冷冻">冷冻</option><option value="常温">常温</option></select>
+            <select v-model="filters.location" aria-label="按位置筛选"><option value="">全部位置</option><option v-for="loc in INGREDIENT_LOCATIONS" :key="loc" :value="loc">{{ loc }}</option></select>
             <select v-model="filters.expiry" aria-label="按保质期筛选"><option value="">全部保质期</option><option v-for="(label, state) in STATE_LABEL" :key="state" :value="state">{{ label }}</option></select>
           </div>
           <div class="f-toolbar">
@@ -263,7 +286,7 @@ const goCook = () => {
             <div class="f-item" v-for="it in filteredItems" :key="it.id" @click="openDetail(it)">
               <input class="fi-check" type="checkbox" :checked="checked.includes(it.id)" @click.stop @change="toggleOne(it.id)">
               <div class="fi-main">
-                <div class="fi-head"><b>{{ it.name }}</b><span class="fi-kind">{{ it.item_type === 'leftover' ? '剩菜' : it.category }}</span></div>
+                <div class="fi-head"><b>{{ it.name }}</b><span class="fi-kind">{{ it.item_type === 'leftover' ? LEFTOVER_CATEGORY : it.category }}</span></div>
                 <div class="fi-meta">{{ it.quantity }} · {{ it.location }}<span v-if="it.note"> · {{ it.note }}</span></div>
               </div>
               <span class="status-badge" :class="it.state">{{ expiryText(it) }}</span>

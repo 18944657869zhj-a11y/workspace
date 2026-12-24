@@ -289,6 +289,57 @@ def test_meal_foods_use_catalog_portion_and_keep_followup() -> None:
         engine.dispose()
 
 
+def test_meal_weight_filler_is_not_food_and_llm_fills(monkeypatch) -> None:
+    """回归：「然后大概500g」「约500g」不能被规则拆成食材，且要放行给 LLM 补抽取。"""
+    from app.agents.writes.extract import clean_food_name, needs_llm
+
+    text = "加肉、加蛋了，然后大概500g吧\n约500g"
+    assert clean_food_name("然后大概") == ""
+    assert clean_food_name("约") == ""
+    assert clean_food_name("新疆炒米粉约") == "新疆炒米粉"
+    assert clean_food_name("一碗米饭") == "米饭"
+    assert clean_food_name("三文鱼") == "三文鱼"
+    # 有克重但菜名全是语气词：规则返回空，触发 LLM 补抽取
+    assert foods_from_meal_text(text) == []
+    extracted = rule_extract("meals", text, forced_action="log_meal")
+    assert extracted["foods"] == []
+    assert needs_llm("meals", extracted, text) is True
+    # 正常菜名+克重仍走规则，且量词/约会被清洗
+    assert foods_from_meal_text("鸡胸肉200g，一碗米饭150g") == [
+        {"name": "鸡胸肉", "weight_g": 200.0},
+        {"name": "米饭", "weight_g": 150.0},
+    ]
+
+    async def fake_llm(intent, text, catalog):
+        return {
+            "foods": [
+                {"name": "新疆炒米粉", "weight_g": 500},
+                {"name": "然后大概", "weight_g": 100},
+            ]
+        }
+
+    monkeypatch.setattr("app.agents.writes.prepare.llm_extract", fake_llm)
+    engine, db = _db()
+    try:
+        user = User(username="write_meal_weight", password_hash="x")
+        db.add(user)
+        db.flush()
+        prepared = asyncio.run(
+            prepare_write(
+                intent="meals",
+                text=text,
+                tools=build_assistant_tools(db, user.id),
+                user_id=user.id,
+                forced_action="log_meal",
+            )
+        )
+        assert prepared["name"] == "log_meal"
+        assert prepared["args"]["foods"] == [{"name": "新疆炒米粉", "weight_g": 500.0}]
+    finally:
+        db.close()
+        engine.dispose()
+
+
 def test_prepare_add_followup_with_payload_and_forced_action() -> None:
     # 回归：补答句「1个，明天到期」本身无动词，靠 guarded 动作与 payload 补全字段。
     engine, db = _db()

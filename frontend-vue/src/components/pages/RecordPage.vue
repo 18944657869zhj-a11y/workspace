@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { store, openOverlay } from '../../store'
 import { generateWeeklyReport, trendSvgHtml } from '../../api'
+import { recordUsage } from '../../usage'
 import { toast } from '../../ui'
 
 const points = computed(() => store.trend?.points || [])
@@ -20,6 +21,11 @@ const onGenerateReport = async () => {
   reportLoading.value = false
   if (res?.code === 0) {
     report.value = res.data
+    recordUsage('weekly_report', {
+      title: '近 7 天营养周报',
+      summary: String(res.data?.summary || '营养周报已生成').slice(0, 100),
+      payload: { report: res.data },
+    })
     toast('营养周报已生成')
   } else {
     toast(res?.message || '周报生成失败')

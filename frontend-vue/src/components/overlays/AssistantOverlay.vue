@@ -15,7 +15,8 @@ import {
   resumeAssistant,
   streamAssistant,
 } from '../../api'
-import { INGREDIENT_CATEGORIES, normalizeCategory } from '../../fridge-utils'
+import { DEFAULT_CATEGORY, FRIDGE_CATEGORIES, LEFTOVER_CATEGORY, normalizeCategory } from '../../fridge-utils'
+import { recordUsage } from '../../usage'
 import { toast } from '../../ui'
 import AssistantMarkdown from './AssistantMarkdown.vue'
 
@@ -90,6 +91,15 @@ const sidKey = () => `ssj_asst_sid_${store.user?.id || 'anon'}`
 const waitingConfirm = computed(() => !!pendingHitl.value)
 const sendLocked = computed(() => loading.value || waitingConfirm.value)
 const pendingBlocked = computed(() => (pendingHitl.value?.action_requests || []).some((req) => req.missing_target))
+// 记餐卡把 AI 生成的食材删空后不允许确认，避免提交空的一餐
+const mealDraftEmpty = computed(() =>
+  (pendingHitl.value?.action_requests || []).some((req, i) => {
+    if (req.name !== 'log_meal') return false
+    const foods = hitlDrafts.value[i]?.foods || []
+    return !foods.some((f) => String(f.name || '').trim())
+  })
+)
+const confirmDisabled = computed(() => loading.value || pendingBlocked.value || mealDraftEmpty.value)
 const missingHint = (req) => {
   if (req.name === 'add_fridge_item') return '还没有要添加的食材名称，请取消后重新说明。'
   if (req.name === 'update_fridge_item' || req.name === 'delete_fridge_item') return '没有找到对应食材，请取消后重新说明。'
@@ -146,7 +156,8 @@ const makeDraft = (req) => {
     args.name = args.name || ''
     args.quantity = qtyOf(args.quantity)
     args.location = args.location || '冷藏'
-    args.category = normalizeCategory(args.category)
+    args.item_type = 'ingredient'
+    args.category = normalizeCategory(args.category, 'ingredient')
     args.expiry_date = args.expiry_date || ''
   }
   if (req.name === 'log_meal') {
@@ -163,10 +174,13 @@ const makeDraft = (req) => {
   }
   if (req.name === 'update_fridge_item') {
     const current = req.current || {}
+    const itemType = current.item_type === 'leftover' ? 'leftover' : 'ingredient'
+    args.item_type = itemType
     args.name = args.name || current.name || ''
     args.quantity = qtyOf(args.quantity || current.quantity)
     args.location = args.location || current.location || '冷藏'
-    args.category = normalizeCategory(args.category || current.category, current.item_type)
+    // 分类与冰箱管家共用同一套字典；选到「剩菜」时按剩菜熟食提交
+    args.category = normalizeCategory(args.category || current.category, itemType)
     args.expiry_date = args.expiry_date || current.expiry_date || ''
   }
   if (req.name === 'clone_meal') {
@@ -278,6 +292,19 @@ const applyStreamEvent = (pending, ev) => {
     pending.text = data.answer || pending.text || '没得到有效回答'
     pending.sources = data.sources || []
     pending.intent = data.intent
+    if (!pending.recorded && pending.question && pending.text) {
+      pending.recorded = true
+      recordUsage('assistant', {
+        title: pending.question.slice(0, 60),
+        summary: String(pending.text).slice(0, 120),
+        payload: {
+          question: pending.question,
+          answer: pending.text,
+          sources: pending.sources,
+          intent: pending.intent || '',
+        },
+      })
+    }
     setPending(null)
     if (data.session_id) {
       sessionId.value = data.session_id
@@ -300,6 +327,7 @@ const ask = async (preset) => {
   messages.value.push({ role: 'user', text: q })
   messages.value.push({ role: 'bot', text: '', loading: true, streaming: true })
   const pending = messages.value[messages.value.length - 1]
+  pending.question = q
   loading.value = true
   scrollToEnd()
   const ok = await streamAssistant(q, sessionId.value || null, (ev) => applyStreamEvent(pending, ev))
@@ -314,21 +342,25 @@ const ask = async (preset) => {
 
 const packArgs = (name, draft, original = {}) => {
   if (name === 'add_fridge_item') {
+    const itemType = draft.category === LEFTOVER_CATEGORY ? 'leftover' : 'ingredient'
     return {
       name: String(draft.name || '').trim(),
       quantity: String(qtyOf(draft.quantity)),
       location: draft.location || '冷藏',
-      category: draft.category || '其他',
+      item_type: itemType,
+      category: normalizeCategory(draft.category || DEFAULT_CATEGORY, itemType),
       expiry_date: draft.expiry_date || null,
     }
   }
   if (name === 'update_fridge_item') {
+    const itemType = draft.category === LEFTOVER_CATEGORY ? 'leftover' : 'ingredient'
     return {
       item_id: Number(draft.item_id),
       name: String(draft.name || '').trim() || null,
       quantity: String(qtyOf(draft.quantity)),
       location: draft.location || null,
-      category: draft.category || null,
+      item_type: itemType,
+      category: normalizeCategory(draft.category || null, itemType) || null,
       expiry_date: draft.expiry_date || null,
     }
   }
@@ -372,7 +404,10 @@ const refreshMealPreview = async (index) => {
   const draft = hitlDrafts.value[index]
   if (!req || req.name !== 'log_meal' || !draft) return
   const foods = (draft.foods || []).filter((f) => f.name && Number(f.weight_g) > 0)
-  if (!foods.length) return
+  if (!foods.length) {
+    req.nutrition_preview = null
+    return
+  }
   try {
     const data = await analyzeManual(foods, draft.meal_type || 'lunch')
     req.nutrition_preview = {
@@ -388,6 +423,13 @@ const refreshMealPreview = async (index) => {
   } catch {
     /* 预览失败时仍保留上次服务端热量 */
   }
+}
+
+const removeMealFood = (ri, fi) => {
+  const draft = hitlDrafts.value[ri]
+  if (!draft?.foods) return
+  draft.foods.splice(fi, 1)
+  refreshMealPreview(ri)
 }
 
 const decideHitl = async (type) => {
@@ -409,6 +451,7 @@ const decideHitl = async (type) => {
   }
   messages.value.push({ role: 'bot', text: '', loading: true, streaming: true })
   const pending = messages.value[messages.value.length - 1]
+  pending.question = type === 'approve' ? '确认执行助手建议的修改' : '取消助手建议的修改'
   loading.value = true
   setPending(null)
   scrollToEnd()
@@ -508,9 +551,10 @@ const mealTitle = (meal) => {
                 </label>
                 <label class="asst-hitl-field">分类
                   <select v-model="hitlDrafts[ri].category">
-                    <option v-for="c in (hitlDrafts[ri].category === '剩菜' ? ['剩菜'] : INGREDIENT_CATEGORIES)" :key="c">{{ c }}</option>
+                    <option v-for="c in FRIDGE_CATEGORIES" :key="c">{{ c }}</option>
                   </select>
                 </label>
+                <p v-if="hitlDrafts[ri].category === LEFTOVER_CATEGORY" class="muted">将按「剩菜熟食」保存</p>
                 <label class="asst-hitl-field">到期日<input type="date" v-model="hitlDrafts[ri].expiry_date"></label>
               </template>
 
@@ -544,7 +588,15 @@ const mealTitle = (meal) => {
                   <input v-model="food.name" placeholder="菜名" @blur="refreshMealPreview(ri)">
                   <input type="number" v-model="food.weight_g" placeholder="克重" @blur="refreshMealPreview(ri)">
                   <span>g</span>
+                  <button
+                    type="button"
+                    class="asst-hitl-food-del"
+                    title="删除这个食材"
+                    aria-label="删除这个食材"
+                    @click="removeMealFood(ri, fi)"
+                  >×</button>
                 </div>
+                <p v-if="!hitlDrafts[ri].foods?.length" class="muted">已删除全部食物，请点击「取消」后重新说明这餐。</p>
                 <p v-if="req.nutrition_preview" class="muted">
                   服务端换算约 {{ Math.round(req.nutrition_preview.calories || 0) }} kcal
                   <span v-if="req.nutrition_preview.warnings?.length"> · 注意可能含 {{ req.nutrition_preview.warnings.join('、') }}</span>
@@ -587,7 +639,7 @@ const mealTitle = (meal) => {
               </template>
             </div>
             <div class="asst-hitl-actions">
-              <button class="btn btn-primary" :disabled="loading || pendingBlocked" @click="decideHitl('approve')">确认</button>
+              <button class="btn btn-primary" :disabled="confirmDisabled" @click="decideHitl('approve')">确认</button>
               <button class="btn btn-dark" :disabled="loading" @click="decideHitl('reject')">取消</button>
             </div>
           </div>

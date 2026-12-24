@@ -14,6 +14,11 @@ const errMsg = ref('')
 const afterSuccess = async () => {
   closeOverlay('auth')
   await Promise.all([loadProfile(), loadHome()])
+  // 新注册用户档案未完成：强制进入首次个人信息填写引导
+  if (store.profile && store.profile.completed === false) {
+    store.onboarding = true
+    return
+  }
   toast('欢迎回来，' + (store.user?.nickname || ''))
 }
 

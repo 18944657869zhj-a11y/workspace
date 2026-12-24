@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.common.exceptions import AppException
+from app.infra.cache import cache_delete
 from app.infra.tables import User as UserRow
 from app.infra.tables import UserProfile as UserProfileRow
 from app.modules.auth.schemas import LoginIn, RegisterIn
@@ -66,12 +67,31 @@ class AuthService:
         token = create_access_token(user.id, user.username)
         return {"access_token": token, "token_type": "bearer", "user": _user_dict(user)}
 
+    def _mark_profile_completed(self, user_id: int) -> None:
+        """体验账号跳过首次个人信息引导，视为已完成填写。"""
+        profile = self.session.scalar(
+            select(UserProfileRow).where(
+                UserProfileRow.user_id == user_id,
+                UserProfileRow.is_deleted.is_(False),
+            )
+        )
+        if profile is None:
+            self.session.add(UserProfileRow(user_id=user_id, profile_completed=True))
+        else:
+            profile.profile_completed = True
+        self.session.flush()
+        # 档案缓存可能还是旧数据，清掉避免读到 completed=false
+        cache_delete(f"profile:user:{user_id}")
+
     def demo_login(self) -> dict[str, Any]:
         """体验账号一键登录（幂等创建）。"""
         user = self.session.scalar(
             select(UserRow).where(UserRow.username == "demo", UserRow.is_deleted.is_(False))
         )
         if user is None:
-            return self.register(RegisterIn(username="demo", password="demo123456", nickname="体验小食客"))
+            data = self.register(RegisterIn(username="demo", password="demo123456", nickname="体验小食客"))
+            self._mark_profile_completed(int(data["user"]["id"]))
+            return data
+        self._mark_profile_completed(user.id)
         token = create_access_token(user.id, user.username)
         return {"access_token": token, "token_type": "bearer", "user": _user_dict(user)}

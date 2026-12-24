@@ -27,8 +27,11 @@ export const store = reactive({
     assistant: false,
     plan: false,
     profileEdit: false,
+    usage: false,
   },
-  steps: { fridge: 'main', eat: 'main', cook: 'main', label: 'main', box: 'main', assistant: 'chat' },
+  // 新注册用户首次使用强制填写个人信息（健康档案引导模式）
+  onboarding: false,
+  steps: { fridge: 'main', eat: 'main', cook: 'main', label: 'main', box: 'main', assistant: 'chat', usage: 'list' },
 
   // ---- 数据 ----
   profile: null,
@@ -77,6 +80,9 @@ export function clearAuth() {
   store.trend = null
   store.mealPlan = null
   store.appliedPlan = null
+  store.onboarding = false
+  store.fridgeNames = []
+  store.fridgeAlerts = { count: 0, alerts: [] }
 }
 
 // 写入/覆盖某一餐的方案：标签记的是单个食材。食材清空即取消采用

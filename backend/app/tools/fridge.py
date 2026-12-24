@@ -12,6 +12,7 @@ from datetime import date
 from langchain_core.tools import BaseTool, tool
 from sqlalchemy.orm import Session
 
+from app.domain.fridge import DEFAULT_CATEGORY, DEFAULT_LOCATION
 from app.modules.fridge.schemas import FridgeItemIn
 from app.modules.fridge.service import FridgeService
 from app.tools.common import json_tool, with_seq
@@ -37,9 +38,10 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
     def add_fridge_item(
         name: str,
         quantity: str = "1 份",
-        location: str = "冷藏",
+        location: str = DEFAULT_LOCATION,
         expiry_date: str | None = None,
-        category: str = "其他",
+        category: str = DEFAULT_CATEGORY,
+        item_type: str = "ingredient",
     ) -> str:
         """向冰箱添加食材。写入前需用户确认。用户没说保质期时不要传 expiry_date。"""
         # 用户未提供保质期时保持 None，不臆造日期；ISO 字符串在此转成 date 对象
@@ -49,6 +51,7 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
             location=location,  # type: ignore[arg-type]
             expiry_date=date.fromisoformat(expiry_date) if expiry_date else None,
             category=category,
+            item_type=item_type,  # type: ignore[arg-type]
         )
         return json_tool(FridgeService(session).add(payload, user_id=user_id))
 
@@ -60,6 +63,7 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
         location: str | None = None,
         expiry_date: str | None = None,
         category: str | None = None,
+        item_type: str | None = None,
     ) -> str:
         """按 fridge_list 返回的 id 更新一件冰箱物品。禁止把 seq 或件数当成 item_id。写入前需用户确认。"""
         # 先按真实 id 回查现状，未传字段用当前值补齐，保证部分更新不覆盖其他属性
@@ -79,8 +83,8 @@ def fridge_tools(session: Session, user_id: int) -> list[BaseTool]:
                 else (date.fromisoformat(current["expiry_date"]) if current.get("expiry_date") else None)
             ),
             category=category or current["category"],
-            # 这些内部字段不在更新参数里，但构造 FridgeItemIn 时必须原样带回
-            item_type=current.get("item_type") or "ingredient",
+            # 类型未传时沿用原值；这些内部字段不在更新参数里，但构造时必须原样带回
+            item_type=item_type or current.get("item_type") or "ingredient",  # type: ignore[arg-type]
             alias=current.get("alias"),
             note=current.get("note"),
         )

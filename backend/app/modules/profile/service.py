@@ -121,6 +121,8 @@ class ProfileService:
             "avoid_foods": _parse_json_list(row.avoid_foods),
             "preferences": _parse_json_list(row.preferences),
             "daily_targets": targets,
+            # 新注册用户默认 False，前端据此强制进入首次填写引导
+            "completed": bool(row.profile_completed),
         }
         # 档案读多写少，缓存 10 分钟；写操作会主动失效
         cache_set(_cache_key(user_id), result, ttl_sec=600)
@@ -149,6 +151,8 @@ class ProfileService:
         row.allergens = json.dumps([s.strip() for s in payload.allergens if s.strip()], ensure_ascii=False)
         row.avoid_foods = json.dumps([s.strip() for s in payload.avoid_foods if s.strip()], ensure_ascii=False)
         row.preferences = json.dumps([s.strip() for s in payload.preferences if s.strip()], ensure_ascii=False)
+        # 首次保存即视为完成个人信息填写，后续登录不再强制弹出引导
+        row.profile_completed = True
         self.session.flush()
 
         # 先清缓存再回读，保证返回的 daily_targets 是按新档案重算的结果

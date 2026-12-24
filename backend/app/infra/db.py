@@ -45,7 +45,30 @@ def init_db() -> None:
 
     engine, _ = _ensure_engine()
     Base.metadata.create_all(engine)
+    _ensure_profile_completed_column(engine)
     _cleanup_legacy_memories(engine)
+
+
+def _ensure_profile_completed_column(engine: Engine) -> None:
+    """旧库 create_all 不会自动补列：给 user_profiles 补 profile_completed。
+
+    老用户默认补成 1（不打扰已注册用户）；新注册档案由模型默认 0，需完成首次填写。
+    """
+    try:
+        from sqlalchemy import inspect, text
+
+        columns = {col["name"] for col in inspect(engine).get_columns("user_profiles")}
+        if "profile_completed" in columns:
+            return
+        sql = "ALTER TABLE user_profiles ADD COLUMN profile_completed BOOLEAN NOT NULL DEFAULT 1"
+        if engine.dialect.name == "mysql":
+            sql += " COMMENT '是否已完成首次个人信息填写'"
+        with engine.begin() as conn:
+            conn.execute(text(sql))
+    except Exception as exc:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("db").warning("user_profiles 补列跳过：%s", exc)
 
 
 def _cleanup_legacy_memories(engine: Engine) -> None:

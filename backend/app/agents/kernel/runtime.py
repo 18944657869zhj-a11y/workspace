@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from typing import Any
@@ -17,7 +18,10 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from langgraph.types import Command
+from langgraph.errors import GraphInterrupt
+from langgraph.types import Command, Interrupt
+
+logger = logging.getLogger("assistant.runtime")
 
 from app.agents.kernel.context import bind_call
 from app.agents.kernel.result import (
@@ -112,6 +116,50 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
     return str(value)
+
+
+def _interrupts_from_exc(exc: BaseException) -> tuple[Any, ...]:
+    """从穿透出来的 GraphInterrupt 里取 Interrupt 列表。
+
+    正常情况下 LangGraph 会捕获 interrupt() 并写 checkpoint，这里只是兜底：
+    当异常仍穿透到运行时层时，提取确认卡内容继续返回 interrupt 事件，而不是把
+    GraphInterrupt 当普通异常报给前端。
+    """
+    found: list[Any] = []
+    for arg in getattr(exc, "args", ()) or ():
+        if isinstance(arg, Interrupt):
+            found.append(arg)
+        elif isinstance(arg, (list, tuple)):
+            found.extend(item for item in arg if isinstance(item, Interrupt))
+        elif hasattr(arg, "interrupts"):
+            found.extend(getattr(arg, "interrupts") or ())
+    return tuple(found)
+
+
+async def _astream_parts(graph: Any, payload: Any, config: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    """包装 graph.astream：把穿透出来的 GraphInterrupt 转成中断帧。"""
+    try:
+        async for part in graph.astream(
+            payload,
+            config=config,
+            stream_mode=["messages", "values", "custom"],
+            subgraphs=True,
+            version="v2",
+        ):
+            yield part
+    except GraphInterrupt as exc:
+        interrupts = _interrupts_from_exc(exc)
+        logger.warning("GraphInterrupt 穿透到运行时层，按确认卡中断处理：%d 项", len(interrupts))
+        yield {"type": "__interrupt__", "data": interrupts}
+
+
+async def _snapshot_values(graph: Any, config: dict[str, Any]) -> dict[str, Any]:
+    """尽量从 checkpoint 读取当前状态；无 saver 或读取失败时返回空字典。"""
+    try:
+        snapshot = await graph.aget_state(config)
+        return dict(snapshot.values or {})
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def interrupt_payload(interrupts: tuple[Any, ...] | list[Any]) -> dict[str, Any]:
@@ -295,16 +343,24 @@ async def run_assistant(
             "sources": [],
             "meta": {},
         }
-    if checkpointer is not None:
-        # v2 包装由 unwrap_graph_result 兼容处理，interrupt 与正常状态走不同返回。
-        result = await graph.ainvoke(payload, config=config, version="v2")
-    else:
-        # 无 saver 时走同步 invoke，测试和本地无 checkpoint 场景用
-        # 无 checkpoint 就没有跨轮确认恢复能力，适用于不需要 HITL 的轻量调用场景。
-        result = graph.invoke(
-            payload,
-            config=trace_config("assistant", user_id=user_id, session_id=session_id),
-        )
+    try:
+        if checkpointer is not None:
+            # v2 包装由 unwrap_graph_result 兼容处理，interrupt 与正常状态走不同返回。
+            result = await graph.ainvoke(payload, config=config, version="v2")
+        else:
+            # 无 saver 时走同步 invoke，测试和本地无 checkpoint 场景用
+            # 无 checkpoint 就没有跨轮确认恢复能力，适用于不需要 HITL 的轻量调用场景。
+            result = graph.invoke(
+                payload,
+                config=trace_config("assistant", user_id=user_id, session_id=session_id),
+            )
+    except GraphInterrupt as exc:
+        interrupts = _interrupts_from_exc(exc)
+        if not interrupts:
+            raise
+        logger.warning("GraphInterrupt 穿透到运行时层，按确认卡中断处理：%d 项", len(interrupts))
+        values = await _snapshot_values(graph, config) if checkpointer is not None else {}
+        return _interrupted(values, interrupts)
     values, interrupts = unwrap_graph_result(result)
     if interrupts:
         # 本次执行新产生的确认卡直接返回，不提取中间 AI 文本作为最终回答。
@@ -358,13 +414,11 @@ async def stream_assistant(
     round_chunked = False
     emitted_any = False
     prelude_leaked = False
-    async for part in graph.astream(
-        payload,
-        config=config,
-        stream_mode=["messages", "values", "custom"],
-        subgraphs=True,
-        version="v2",
-    ):
+    leaked_interrupts: tuple[Any, ...] | None = None
+    async for part in _astream_parts(graph, payload, config):
+        if part.get("type") == "__interrupt__":
+            leaked_interrupts = tuple(part.get("data") or ())
+            break
         mode = part["type"]
         data = part["data"]
         # subgraphs=True 会带命名空间，只有空 ns 的 values 才代表父图状态。
@@ -466,6 +520,17 @@ async def stream_assistant(
             streamed = True
             emitted_any = True
             yield ("delta", text)
+    if leaked_interrupts:
+        # 异常穿透路径也要丢缓冲并保持与正常 interrupt 相同的事件协议。
+        pending.clear()
+        values = final
+        if checkpointer is not None:
+            snap_values = await _snapshot_values(graph, config)
+            if snap_values:
+                values = snap_values
+        _publish_interrupt_ledger(values)
+        yield ("interrupt", interrupt_payload(leaked_interrupts))
+        return
     snapshot = None
     if checkpointer is not None:
         # 流结束后以 saver 为准确认是否出现 interrupt，因为写节点可能没有任何可见 delta。
@@ -512,11 +577,19 @@ async def resume_assistant(
     graph = build_assistant_graph(tools, checkpointer=checkpointer)
     config = graph_config(user_id, session_id, thread_id or session_id)
     # 不灌入新 HumanMessage，decisions 只恢复 interrupt 暂停点，保证确认的是原先那张卡。
-    result = await graph.ainvoke(
-        Command(resume={"decisions": decisions}),
-        config=config,
-        version="v2",
-    )
+    try:
+        result = await graph.ainvoke(
+            Command(resume={"decisions": decisions}),
+            config=config,
+            version="v2",
+        )
+    except GraphInterrupt as exc:
+        interrupts = _interrupts_from_exc(exc)
+        if not interrupts:
+            raise
+        logger.warning("GraphInterrupt 穿透到运行时层，按确认卡中断处理：%d 项", len(interrupts))
+        values = await _snapshot_values(graph, config) if checkpointer is not None else {}
+        return _interrupted(values, interrupts)
     values, interrupts = unwrap_graph_result(result)
     # 一个流程允许再次 interrupt，例如后续节点仍需确认，不能强行当作完成。
     if interrupts:
@@ -544,13 +617,11 @@ async def resume_assistant_stream(
     config = graph_config(user_id, session_id, thread_id or session_id)
     final: dict[str, Any] = {}
     streamed = False
-    async for part in graph.astream(
-        Command(resume={"decisions": decisions}),
-        config=config,
-        stream_mode=["messages", "values", "custom"],
-        subgraphs=True,
-        version="v2",
-    ):
+    leaked_interrupts: tuple[Any, ...] | None = None
+    async for part in _astream_parts(graph, Command(resume={"decisions": decisions}), config):
+        if part.get("type") == "__interrupt__":
+            leaked_interrupts = tuple(part.get("data") or ())
+            break
         mode = part["type"]
         data = part["data"]
         namespace = part.get("ns") or ()
@@ -571,6 +642,15 @@ async def resume_assistant_stream(
         if text:
             streamed = True
             yield ("delta", text)
+    if leaked_interrupts:
+        values = final
+        if checkpointer is not None:
+            snap_values = await _snapshot_values(graph, config)
+            if snap_values:
+                values = snap_values
+        _publish_interrupt_ledger(values)
+        yield ("interrupt", interrupt_payload(leaked_interrupts))
+        return
     snapshot = await graph.aget_state(config) if checkpointer is not None else None
     if snapshot is not None and snapshot_interrupts(snapshot):
         # 再次暂停时不发送 result，等待新的 decisions 继续恢复。

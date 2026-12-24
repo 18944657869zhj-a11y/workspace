@@ -33,6 +33,7 @@ from app.modules.nutrition.router import router as nutrition_router
 from app.modules.profile.router import router as profile_router
 from app.modules.recognize.router import router as recognize_router
 from app.modules.shiyun.router import router as shiyun_router
+from app.modules.usage.router import router as usage_router
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -88,6 +89,7 @@ for _router in (
     knowledge_router,
     shiyun_router,
     assistant_router,
+    usage_router,
 ):
     app.include_router(_router)
 

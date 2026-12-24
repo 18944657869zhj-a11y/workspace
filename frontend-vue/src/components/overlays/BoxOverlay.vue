@@ -2,13 +2,20 @@
 import { ref } from 'vue'
 import { store, closeOverlay } from '../../store'
 import { boxResultHtml } from '../../result-html'
+import { recordUsage } from '../../usage'
 
 const mood = ref('开心爽朗ing')
 const resultHtml = ref('')
 
-// 盲盒文案纯本地生成，不需要请求后端
+// 盲盒文案纯本地生成，不需要请求后端；仅把生成结果写入使用记录
 const draw = () => {
-  resultHtml.value = boxResultHtml(mood.value)
+  const html = boxResultHtml(mood.value)
+  resultHtml.value = html
+  recordUsage('blind_box', {
+    title: `抽卡盲盒 · ${mood.value}`,
+    summary: '今日幸运天菜已抽取，回看可查看完整盲盒结果',
+    payload: { mood: mood.value, html },
+  })
 }
 </script>
 

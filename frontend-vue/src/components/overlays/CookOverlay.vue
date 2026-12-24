@@ -1,7 +1,8 @@
 <script setup>
 import { ref, watch } from 'vue'
 import { store, closeOverlay, setStep } from '../../store'
-import { streamPost } from '../../api'
+import { parseRecipeText, streamPost } from '../../api'
+import { recordUsage } from '../../usage'
 import { toast } from '../../ui'
 import RecipeResult from '../RecipeResult.vue'
 
@@ -85,7 +86,24 @@ const start = async () => {
   if (!(streamed && streaming)) {
     setStep('cook', 'main')
     toast('菜单生成失败，请稍后重试')
+    return
   }
+  const parsed = parseRecipeText(draft.value)
+  const names = parsed.dishes.map((d) => d.name).filter(Boolean)
+  recordUsage('cook_assistant', {
+    title: `${meal.value} · 用 ${selected.value.slice(0, 3).join('、')}${selected.value.length > 3 ? ' 等' : ''}`,
+    summary: names.length ? `生成菜品：${names.join('、')}` : (parsed.tip || '大厨菜单已生成'),
+    payload: {
+      meal_type: meal.value,
+      people: people.value,
+      skill: skill.value,
+      ingredients: [...selected.value],
+      text: draft.value,
+      dishes: parsed.dishes,
+      tip: parsed.tip,
+      total: parsed.total,
+    },
+  })
 }
 </script>
 

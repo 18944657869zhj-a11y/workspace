@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { store, closeOverlay, MEAL_LABEL } from '../../store'
 import { analyzeManual, recognize, saveMeal, guessMealType, localDate } from '../../api'
 import { rzFoodsHtml, rzSummaryHtml } from '../../result-html'
+import { recordUsage } from '../../usage'
 import { toast } from '../../ui'
 
 const rzStep = ref('photo')
@@ -72,6 +73,17 @@ const onFileChange = (e) => {
   submitLabel.value = '提交分析'
 }
 
+const recordMealResult = (rec, method) => {
+  if (!rec) return
+  const foods = rec.foods || []
+  const kcal = Math.round(rec.summary?.calories || 0)
+  recordUsage('meal_recognize', {
+    title: `${MEAL_LABEL[mealType.value] || '一餐'} · 识别 ${foods.length} 种食物`,
+    summary: `${kcal} kcal · 膳食指数 ${rec.balance_score ?? '-'}/10 · 快乐指数 ${rec.happiness_index ?? '-'}/10`,
+    payload: { meal_type: mealType.value, method, result: rec },
+  })
+}
+
 const submitUpload = async () => {
   if (!uploadedFiles.value.length) return
   manualMode.value = false
@@ -80,6 +92,7 @@ const submitUpload = async () => {
   startTimer()
   try {
     result.value = await recognize(uploadedFiles.value[0], mealType.value)
+    recordMealResult(result.value, 'photo')
   } catch (e) {
     toast(e.message || '识别失败，请重试')
     rzStep.value = 'photo'
@@ -131,6 +144,7 @@ const submitManual = async () => {
   startTimer()
   try {
     result.value = await analyzeManual(manualFoods.value, mealType.value, peopleCount.value)
+    recordMealResult(result.value, 'manual')
   } catch (e) {
     toast(e.message || '分析失败，请重试')
     rzStep.value = 'manual'

@@ -11,11 +11,18 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.common.exceptions import AppException
+from app.domain.fridge import (
+    DEFAULT_CATEGORY,
+    DEFAULT_LOCATION,
+    FRIDGE_CATEGORIES,
+    LOCATIONS,
+    normalize_fridge_category,
+)
 from app.llm.json import invoke_vision_json
 
 _SYSTEM = (
     "你是居家冰箱库存助手。识别图片中的食材或剩菜熟食，item_type 分别为 ingredient/leftover。"
-    "填写名称、数量、存放方式（冷藏/冷冻/常温）、分类（谷薯/蔬果/肉蛋/豆奶/剩菜/其他）。"
+    f"填写名称、数量、存放方式（{'/'.join(LOCATIONS)}）、分类（{'/'.join(FRIDGE_CATEGORIES)}）。"
     "只有图片明确显示生产日期或到期日时才填写 production_date/expiry_date（YYYY-MM-DD），"
     "看不到就填 null。存放方式、分类和保质天数可以给出合理建议，并把估计字段名加入 estimated_fields；"
     "无法估计的保质天数填 null，不要编造。"
@@ -59,19 +66,13 @@ def recognize_fridge_drafts(image_bytes: bytes) -> dict[str, Any]:
             days = None
         # 保质天数夹到 1~3650，与 FridgeItemIn 的约束保持一致
         days = max(1, min(days, 3650)) if days is not None else None
-        loc = str(raw.get("location") or "冷藏")
+        loc = str(raw.get("location") or DEFAULT_LOCATION)
         # 存放位置不在白名单内时回落「冷藏」
-        if loc not in ("冷藏", "冷冻", "常温"):
-            loc = "冷藏"
+        if loc not in LOCATIONS:
+            loc = DEFAULT_LOCATION
         item_type = "leftover" if raw.get("item_type") == "leftover" else "ingredient"
-        cat = str(raw.get("category") or "其他")
         # 分类归一：剩菜强制「剩菜」，蔬菜/水果合并「蔬果」，其余非法值归「其他」
-        if item_type == "leftover":
-            cat = "剩菜"
-        elif cat in ("蔬菜", "水果"):
-            cat = "蔬果"
-        elif cat not in ("谷薯", "蔬果", "肉蛋", "豆奶", "其他"):
-            cat = "其他"
+        cat = normalize_fridge_category(raw.get("category") or DEFAULT_CATEGORY, item_type)
         production = _parse_date(raw.get("production_date"))
         expiry = _parse_date(raw.get("expiry_date"))
         # 未识别出到期日但有保质天数时，按生产日期（或今天）推算到期日

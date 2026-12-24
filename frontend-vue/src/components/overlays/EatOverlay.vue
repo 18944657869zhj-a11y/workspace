@@ -1,8 +1,9 @@
 <script setup>
 import { ref } from 'vue'
 import { store, setStep, closeOverlay, openOverlay } from '../../store'
-import { API_BASE, safeJson, streamPost } from '../../api'
+import { API_BASE, parseRecipeText, safeJson, streamPost } from '../../api'
 import { orderResultHtml } from '../../result-html'
+import { recordUsage } from '../../usage'
 import { toast } from '../../ui'
 import RecipeResult from '../RecipeResult.vue'
 
@@ -41,7 +42,22 @@ const recommend = async () => {
   if (!(streamed && streaming)) {
     setStep('eat', 'style')
     toast('推荐服务暂不可用，请稍后重试')
+    return
   }
+  const parsed = parseRecipeText(draft.value)
+  const names = parsed.dishes.map((d) => d.name).filter(Boolean)
+  recordUsage('what_to_eat', {
+    title: `${meal.value}推荐 · ${names.length || 0} 道菜`,
+    summary: names.length ? `推荐：${names.join('、')}` : (parsed.tip || '推荐结果已生成'),
+    payload: {
+      meal_type: meal.value,
+      eat_style: eatStyle.value,
+      text: draft.value,
+      dishes: parsed.dishes,
+      tip: parsed.tip,
+      total: parsed.total,
+    },
+  })
 }
 
 const pickOrderFile = () => menuFile2.value?.click()
@@ -56,6 +72,14 @@ const onOrderFileChange = async (e) => {
   orderLoading.value = false
   orderResult.value =
     d?.code === 0 ? orderResultHtml(d) : `<div class="f-empty">${d?.message || '识别失败，请重试'}</div>`
+  if (d?.code === 0) {
+    const dishes = d.data?.dishes || []
+    recordUsage('what_to_eat', {
+      title: '帮我点菜 · 菜单评估',
+      summary: dishes.length ? `评估 ${dishes.length} 道菜：${dishes.map((x) => x.name).join('、')}` : (d.data?.pairing || '菜单评估完成'),
+      payload: { meal_type: '点菜评估', order: d.data },
+    })
+  }
 }
 
 const jumpBox = () => {

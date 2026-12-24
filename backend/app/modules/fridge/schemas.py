@@ -10,6 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.domain.fridge import DEFAULT_CATEGORY, normalize_fridge_category
+
 
 class FridgeItemIn(BaseModel):
     """单件库存的入参；item_type 区分生鲜食材与剩菜熟食。"""
@@ -19,7 +21,7 @@ class FridgeItemIn(BaseModel):
     # 存放位置限定三档，与拍照识别的归一值一致
     location: Literal["冷藏", "冷冻", "常温"] = "冷藏"
     expiry_date: date | None = None
-    category: str = Field(default="其他", max_length=10)
+    category: str = Field(default=DEFAULT_CATEGORY, max_length=10)
     # leftover 表示剩菜熟食，不参与菜谱食材推荐
     item_type: Literal["ingredient", "leftover"] = "ingredient"
     alias: str | None = Field(default=None, max_length=50)
@@ -35,10 +37,9 @@ class FridgeItemIn(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
     @model_validator(mode="after")
-    def set_leftover_category(self):
-        # 剩菜统一归到「剩菜」分类，忽略调用方传入的 category
-        if self.item_type == "leftover":
-            self.category = "剩菜"
+    def normalize_category(self):
+        # 与拍照识别/前端共用字典：剩菜固定「剩菜」，旧说法归并，非法值回落「其他」
+        self.category = normalize_fridge_category(self.category, self.item_type)
         return self
 
 

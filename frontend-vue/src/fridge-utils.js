@@ -6,14 +6,21 @@ export const STATE_LABEL = {
   unknown: '未设置',
 }
 
-export const INGREDIENT_CATEGORIES = ['谷薯', '蔬果', '肉蛋', '豆奶', '其他']
+// 冰箱分类唯一字典：与后端 app/domain/fridge.py 保持一致
+export const LEFTOVER_CATEGORY = '剩菜'
+export const DEFAULT_CATEGORY = '其他'
+export const FRIDGE_CATEGORIES = ['谷薯', '蔬果', '肉蛋', '豆奶', LEFTOVER_CATEGORY, DEFAULT_CATEGORY]
+// 普通食材可选分类（剩菜由 item_type=leftover 单独表达）
+export const INGREDIENT_CATEGORIES = FRIDGE_CATEGORIES.filter((c) => c !== LEFTOVER_CATEGORY)
+export const DEFAULT_LOCATION = '冷藏'
+export const INGREDIENT_LOCATIONS = ['冷藏', '冷冻', '常温']
 
 
 export function normalizeCategory(category, itemType = 'ingredient') {
-  if (itemType === 'leftover') return '剩菜'
+  if (itemType === 'leftover') return LEFTOVER_CATEGORY
   const raw = String(category ?? '').trim()
   if (raw === '蔬菜' || raw === '水果') return '蔬果'
-  return INGREDIENT_CATEGORIES.includes(raw) ? raw : '其他'
+  return INGREDIENT_CATEGORIES.includes(raw) ? raw : DEFAULT_CATEGORY
 }
 
 
@@ -29,7 +36,7 @@ export function toDraftItem(item = {}, { defaultProductionDate = '' } = {}) {
     item_type: itemType,
     category: normalizeCategory(item.category, itemType),
     quantity: String(item.quantity ?? '1 份'),
-    location: ['冷藏', '冷冻', '常温'].includes(item.location) ? item.location : '冷藏',
+    location: INGREDIENT_LOCATIONS.includes(item.location) ? item.location : DEFAULT_LOCATION,
     production_date: hasProdDate ? String(item.production_date ?? '') : defaultProductionDate,
     shelf_life_days: shelf === null || shelf === undefined || shelf === '' ? '' : Number(shelf),
     expiry_date: String(item.expiry_date ?? ''),
@@ -97,7 +104,7 @@ export function toFridgePayload(item) {
   return {
     name: text(item.name),
     quantity: text(item.quantity) || '1 份',
-    location: ['冷藏', '冷冻', '常温'].includes(item.location) ? item.location : '冷藏',
+    location: INGREDIENT_LOCATIONS.includes(item.location) ? item.location : DEFAULT_LOCATION,
     category: normalizeCategory(item.category, itemType),
     item_type: itemType,
     alias: text(item.alias) || null,

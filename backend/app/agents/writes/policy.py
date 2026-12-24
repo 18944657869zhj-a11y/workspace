@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.agents.writes.contract import ADD_VERBS, WRITE_FLOWS, WRITE_TOOLS
+from app.domain.fridge import INGREDIENT_CATEGORIES
 from app.infra.cache import cache_get, cache_set
 from app.llm.json import ainvoke_structured
 
@@ -201,7 +202,8 @@ def _classify_prompt() -> str:
         "action 只能是 add_fridge_item/update_fridge_item/delete_fridge_item/"
         "log_meal/clone_meal/delete_meal/patch_profile/preview_meal_plan/"
         "save_meal_plan/apply_replace_plan_item/save_weekly_report。"
-        "quantity 只填正整数。category 只能是谷薯/蔬果/肉蛋/豆奶/其他，按食材名推测。"
+        "quantity 只填正整数。"
+        f"category 只能是{'/'.join(INGREDIENT_CATEGORIES)}，按食材名推测。"
         "从上下文提取字段，没说的留空。不要执行写入。"
     )
 

@@ -1,8 +1,12 @@
 import { clearAuth, setAuth, store } from './store'
 
-// 开发直连后端，避免 Vite 代理把 SSE 攒成整包；生产仍走同域 /api
+// 本机开发仍直连后端，避免 Vite 代理把 SSE 攒成整包；
+// 局域网设备访问时改成同域 /api，由 Vite 代理转发到本机后端（免后端暴露与 CORS）。
+const isLocalHost = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
+
 export const API_BASE =
-  import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? 'http://127.0.0.1:8000/api' : '/api')
+  import.meta.env.VITE_API_BASE ||
+  (import.meta.env.DEV && isLocalHost ? 'http://127.0.0.1:8000/api' : '/api')
 
 // 请求容错：自动注入 Bearer Token；401 时清理会话并唤起登录；网络失败兜底为 code:-1
 export const safeJson = async (url, opts = {}) => {
@@ -429,6 +433,26 @@ export async function loadFridge() {
 
 export const deleteFridgeItem = (id) =>
   safeJson(`${API_BASE}/fridge/ingredients/${id}`, { method: 'DELETE' })
+
+// ==================== 功能使用记录 ====================
+export async function listUsageRecords({ feature_key = '', limit = 20, offset = 0 } = {}) {
+  const params = new URLSearchParams()
+  if (feature_key) params.set('feature_key', feature_key)
+  params.set('limit', String(limit))
+  params.set('offset', String(offset))
+  const d = await safeJson(`${API_BASE}/usage/records?${params.toString()}`)
+  return d?.code === 0 ? d.data : { items: [], total: 0, counts: {} }
+}
+
+export async function getUsageRecord(recordId) {
+  const d = await safeJson(`${API_BASE}/usage/records/${recordId}`)
+  return d?.code === 0 ? d.data : null
+}
+
+export async function deleteUsageRecord(recordId) {
+  const d = await del(`/usage/records/${recordId}`)
+  return d?.code === 0
+}
 
 export {
   recipeListHtml, orderResultHtml, labelResultHtml, boxResultHtml, rzFoodsHtml, rzSummaryHtml,

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
+
+from app.domain.fridge import DEFAULT_CATEGORY, DEFAULT_LOCATION
 
 # 会弹确认卡、确认前不落库的写工具名；不在此元组中的动作不会被当作受守卫写入。
 WRITE_TOOLS = (
@@ -57,8 +59,10 @@ class AddFridgeArgs(BaseModel):
     # 添加卡只需要业务字段，数据库 id 由创建后产生；缺省位置/分类也是可编辑预览值。
     name: str = Field(min_length=1)
     quantity: str = "1"
-    location: str = "冷藏"
-    category: str = "其他"
+    location: str = DEFAULT_LOCATION
+    category: str = DEFAULT_CATEGORY
+    # 与冰箱管家一致：剩菜熟食由 item_type 标记，分类随之固定为「剩菜」
+    item_type: Literal["ingredient", "leftover"] = "ingredient"
     expiry_date: str | None = None
 
 

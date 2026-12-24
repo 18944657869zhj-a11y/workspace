@@ -53,6 +53,37 @@ def test_interrupt_payload_reads_action_requests() -> None:
     assert packed["action_requests"][0]["name"] == "patch_profile"
 
 
+def test_leaked_graph_interrupt_is_converted_to_card(monkeypatch) -> None:
+    """回归：GraphInterrupt 穿透到运行时层时按确认卡返回，而不是 500/SSE error。"""
+    from langgraph.errors import GraphInterrupt
+    from langgraph.types import Interrupt
+
+    from app.agents.kernel.runtime import _interrupts_from_exc, run_assistant
+
+    item = Interrupt(
+        value={"action_requests": [{"name": "log_meal", "args": {"meal_type": "dinner"}}]},
+        id="i1",
+    )
+    assert _interrupts_from_exc(GraphInterrupt((item,))) == (item,)
+
+    class _LeakyGraph:
+        def invoke(self, *args, **kwargs):
+            raise GraphInterrupt((item,))
+
+    monkeypatch.setattr("app.agents.orchestrator.build_assistant_graph", lambda *a, **k: _LeakyGraph())
+    out = asyncio.run(
+        run_assistant(
+            user_id=1,
+            session_id="leak-s",
+            packed_messages=[{"role": "user", "content": "我晚饭吃的新疆炒米粉"}],
+            tools=[],
+            checkpointer=None,
+        )
+    )
+    assert out["interrupted"] is True
+    assert out["interrupt"]["action_requests"][0]["name"] == "log_meal"
+
+
 def test_snapshot_interrupts_falls_back_to_tasks() -> None:
     class _Task:
         interrupts = ("hitl",)

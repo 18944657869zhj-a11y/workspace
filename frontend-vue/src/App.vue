@@ -18,11 +18,14 @@ import LabelOverlay from './components/overlays/LabelOverlay.vue'
 import BoxOverlay from './components/overlays/BoxOverlay.vue'
 import CookOverlay from './components/overlays/CookOverlay.vue'
 import AssistantOverlay from './components/overlays/AssistantOverlay.vue'
+import UsageOverlay from './components/overlays/UsageOverlay.vue'
 
 onMounted(async () => {
   if (store.token) {
     // 冰箱食材名单也要拿：方案结果据此把「你冰箱里有的」食材标蓝
     await Promise.all([loadProfile(), loadHome(), loadFridge()])
+    // 新注册用户未完善档案时，进入即强制填写个人信息
+    if (store.profile && store.profile.completed === false) store.onboarding = true
   } else {
     openOverlay('auth')
   }
@@ -51,6 +54,7 @@ onMounted(async () => {
   <BoxOverlay />
   <CookOverlay />
   <AssistantOverlay />
+  <UsageOverlay />
 
   <TabBar />
 

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { store, setStep, closeOverlay } from '../../store'
 import { API_BASE, compressImage, safeJson } from '../../api'
 import { labelResultHtml } from '../../result-html'
+import { recordUsage } from '../../usage'
 import { toast } from '../../ui'
 
 const resultHtml = ref('')
@@ -17,8 +18,14 @@ const onFileChange = async (e) => {
   fd.append('image', compressed)
   const d = await safeJson(`${API_BASE}/label/check`, { method: 'POST', body: fd })
   loading.value = false
-  if (d?.code === 0) resultHtml.value = labelResultHtml(d.data)
-  else resultHtml.value = `<div class="f-empty">${d?.message || '解读失败，请重试'}</div>`
+  if (d?.code === 0) {
+    resultHtml.value = labelResultHtml(d.data)
+    recordUsage('label_check', {
+      title: '配料表解读',
+      summary: `${d.data?.verdict || '解读完成'} · 安全评分 ${d.data?.score ?? '-'}/10`,
+      payload: { result: d.data },
+    })
+  } else resultHtml.value = `<div class="f-empty">${d?.message || '解读失败，请重试'}</div>`
 }
 
 const soon = (name) => toast(`${name}：二期功能，敬请期待`)

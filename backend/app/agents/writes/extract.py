@@ -15,6 +15,7 @@ from app.agents.writes.policy import (
     write_action,
 )
 from app.agents.writes.contract import ADD_VERBS
+from app.domain.fridge import DEFAULT_CATEGORY, INGREDIENT_CATEGORIES, LOCATIONS, normalize_fridge_category
 from app.domain.ingredient_catalog import find_ingredient
 from app.domain.models import Category
 from app.llm.json import ainvoke_structured
@@ -62,9 +63,7 @@ _MEAL_CN = {
     "下午餐": "snack",
 }
 MEAL_EN = set(_MEAL_CN.values())
-# 位置和分类使用固定枚举，未识别值不能原样传入业务写工具。
-LOCATIONS = ("冷藏", "冷冻", "常温")
-_FRIDGE_CATEGORIES = ("谷薯", "蔬果", "肉蛋", "豆奶", "其他")
+# 位置和分类使用固定枚举（见 app.domain.fridge），未识别值不能原样传入业务写工具。
 # 食材库归为 OTHER 时，再用名称和别名中的豆奶特征做细分兜底。
 _DOUNAI_MARKS = ("奶", "豆腐", "豆浆", "黄豆", "豆干", "奶酪")
 # 标量与增量列表分开维护，档案确认参数只包含用户实际要改的字段。
@@ -94,7 +93,7 @@ def _clean_fridge_category(raw: str) -> str:
     # 兼容模型常用的“蔬菜/水果”说法，内部统一为冰箱业务分类“蔬果”。
     if text in ("蔬菜", "水果"):
         return "蔬果"
-    return text if text in _FRIDGE_CATEGORIES else ""
+    return text if text in INGREDIENT_CATEGORIES else ""
 
 
 def catalog_fridge_category(name: str) -> str:
@@ -110,13 +109,13 @@ def catalog_fridge_category(name: str) -> str:
         return hit.category.label
     # 名称与标准名、别名一起判断，能覆盖“豆浆”等未直接命中名称的词。
     blob = " ".join([name, hit.name, *hit.aliases])
-    return "豆奶" if any(mark in blob for mark in _DOUNAI_MARKS) else "其他"
+    return "豆奶" if any(mark in blob for mark in _DOUNAI_MARKS) else DEFAULT_CATEGORY
 
 
 async def infer_fridge_category(name: str, extracted: str = "") -> str:
     # 明确的非“其他”抽取值优先；“其他”会继续查目录，争取得到更精确分类。
     known = _clean_fridge_category(extracted)
-    if known and known != "其他":
+    if known and known != DEFAULT_CATEGORY:
         return known
     catalog = catalog_fridge_category(name)
     if catalog:
@@ -125,7 +124,7 @@ async def infer_fridge_category(name: str, extracted: str = "") -> str:
         # 只有前两级都无法确定时才调用结构化模型，且本调用只产分类，不执行写入。
         data = await ainvoke_structured(
             WriteExtract,
-            "根据食材名称判断冰箱分类，只输出 category。category 只能是谷薯、蔬果、肉蛋、豆奶、其他。",
+            f"根据食材名称判断冰箱分类，只输出 category。category 只能是{'、'.join(INGREDIENT_CATEGORIES)}。",
             f"食材：{name}",
             feature="assistant_write",
             run_name="write.fridge_category",
@@ -136,7 +135,7 @@ async def infer_fridge_category(name: str, extracted: str = "") -> str:
     except Exception:  # noqa: BLE001
         pass
     # 所有推断都失败时保留合法已知值或用“其他”，不让空分类进入确认参数。
-    return known or "其他"
+    return known or normalize_fridge_category(extracted)
 
 
 def clean_add_name(raw: str) -> str:
@@ -440,14 +439,58 @@ def parse_expiry(text: str) -> str:
     return _iso_date(text)
 
 
+# 记餐食物名清洗：去掉“然后/大概/约/左右”等语气与连接词，避免把量词前的修饰语当食材。
+_FOOD_FILLER_TOKENS = (
+    "然后", "还有", "以及", "另外", "大概", "大约", "差不多", "左右", "一共", "总共",
+    "共计", "总计", "约", "加上", "加", "吃了", "吃", "了", "的", "吧", "呢", "啊", "呀",
+    "嘛", "就", "是", "有", "再", "再来", "其中", "里面", "配", "和", "与", "跟", "我",
+    "今天", "今晚", "晚上", "中午", "早上", "早饭", "午饭", "晚饭", "早餐", "午餐", "晚餐",
+)
+_FOOD_FILLER_PATTERN = "|".join(sorted(_FOOD_FILLER_TOKENS, key=len, reverse=True))
+_FOOD_LEAD_RE = re.compile(rf"^(?:{_FOOD_FILLER_PATTERN})+")
+_FOOD_TAIL_RE = re.compile(rf"(?:{_FOOD_FILLER_PATTERN})+$")
+# 量词前缀必须带单位，避免把“三文鱼”这类菜名开头的数字误删
+_FOOD_QUANTITY_RE = re.compile(
+    r"^[一二两三四五六七八九十半\d]+\s*(?:个|只|份|碗|杯|盘|盒|袋|瓶|片|块|根|串|颗|把|勺|斤|两)\s*"
+)
+_FOOD_NAME_MAX = 20
+
+
+def clean_food_name(raw: object) -> str:
+    """把规则或模型给出的菜名收干净；只剩修饰词/纯数字时返回空串表示不是食物。"""
+    name = str(raw or "").strip(" ，,。.!！？?、;；:：")
+    name = _FOOD_QUANTITY_RE.sub("", name)
+    # 前后修饰词可能叠加（如“然后是大概”），循环剥离直到稳定
+    for _ in range(4):
+        cleaned = _FOOD_TAIL_RE.sub("", _FOOD_LEAD_RE.sub("", name))
+        if cleaned == name:
+            break
+        name = cleaned
+    name = name.strip(" ，,。.!！？?、;；:：")
+    if not name or len(name) > _FOOD_NAME_MAX:
+        return ""
+    if re.fullmatch(r"[\d.\s]+", name) or name in _FOOD_FILLER_TOKENS:
+        return ""
+    return name
+
+
 def _foods_from_text(text: str) -> list[dict[str, Any]]:
     # 带“克/g”的表达优先走精确克重路径，跳过后面的份数推测。
     foods = []
-    for name, weight in re.findall(r"([\u4e00-\u9fffA-Za-z0-9]{1,20}?)\s*(\d+(?:\.\d+)?)\s*(?:克|g|G)", text or ""):
-        # 清理“记午餐/吃了”等前缀，保留菜名本身和小数克重。
-        cleaned = re.sub(r"^(记一餐|记午餐|记早餐|记晚餐|午餐|早餐|晚餐|加餐|吃了|记录)", "", name).strip(" ，,的")
-        if cleaned:
-            foods.append({"name": cleaned, "weight_g": float(weight)})
+    matched = False
+    for raw_name, weight in re.findall(
+        r"([\u4e00-\u9fffA-Za-z0-9]{1,20}?)\s*(\d+(?:\.\d+)?)\s*(?:克|g|G)",
+        text or "",
+    ):
+        matched = True
+        cleaned = clean_food_name(raw_name)
+        if not cleaned:
+            continue
+        foods.append({"name": cleaned, "weight_g": float(weight)})
+    if matched and not foods:
+        # 文本里有“xxx克”但紧挨数字的只剩“然后大概/约”等语气词：
+        # 不把废话当食材，也不让非克重规则继续误拆，交给上层触发 LLM 补抽取。
+        return []
     return foods
 
 
@@ -465,6 +508,9 @@ def foods_from_meal_text(text: str) -> list[dict[str, Any]]:
     weighted = _foods_from_text(text)
     if weighted:
         return weighted
+    # 有明确克重但规则洗不出合法菜名（如「然后大概500g」），交给 LLM 结合上下文补抽取
+    if re.search(r"\d+(?:\.\d+)?\s*(?:克|g|G)", text or ""):
+        return []
     foods: list[dict[str, Any]] = []
     # 多轮文本逐行处理，最新同名菜会替换旧候选，确认与追问短句则直接忽略。
     for raw_line in (text or "").splitlines() or [text or ""]:
@@ -487,9 +533,9 @@ def foods_from_meal_text(text: str) -> list[dict[str, Any]]:
             )
             if not found:
                 continue
-            name = found.group(3)
+            name = clean_food_name(found.group(3))
             # 疑问词和不完整菜名不能进入记餐确认卡。
-            if name in {"早餐", "午餐", "晚餐", "克重", "什么", "包子馅"}:
+            if not name or name in {"早餐", "午餐", "晚餐", "克重", "什么", "包子馅"}:
                 continue
             # 无克重时先保留 count，weight_g=0 是后续按份重补值的明确标记。
             parsed.append({"name": name, "count": _count_of(found.group(1) or found.group(2) or ""), "weight_g": 0})
@@ -624,7 +670,10 @@ async def llm_extract(intent: str, text: str, catalog: str) -> dict[str, Any]:
             "log_meal/clone_meal/delete_meal/patch_profile/preview_meal_plan/"
             "save_meal_plan/apply_replace_plan_item/save_weekly_report。"
             "meal_type 用 breakfast/lunch/dinner/snack。"
-            "quantity 只填正整数。category 只能是谷薯/蔬果/肉蛋/豆奶/其他，按食材名推测。"
+            "quantity 只填正整数。"
+            f"category 只能是{'/'.join(INGREDIENT_CATEGORIES)}，按食材名推测。"
+            "记餐时 foods 每项为 {name: 真实食物名, weight_g: 克重数字}，"
+            "不要把「然后/大概/约/了」等语气词或数字当成食物名，没提到克重填 0。"
             "日期用 YYYY-MM-DD。删除冰箱时 state 只能是 expired 或 expiring，count 填用户说的件数。"
             "没说的字段留空。信息不够时把追问写进 ask。不要填写数据库 id。",
             f"今天：{date.today().isoformat()}\n意图：{intent}\n当前数据：{catalog}\n用户：{text}",

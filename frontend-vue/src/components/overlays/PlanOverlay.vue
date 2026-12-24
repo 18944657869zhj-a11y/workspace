@@ -9,6 +9,7 @@ import {
   saveMealPlan,
 } from '../../api'
 import { toast } from '../../ui'
+import { recordUsage } from '../../usage'
 
 const loading = ref(false)
 const replacingId = ref(null)
@@ -33,6 +34,13 @@ const onGenerate = async () => {
   loading.value = false
   if (res?.code === 0) {
     draftPlan.value = res.data
+    const plan = res.data || {}
+    const mealCount = (plan.days || []).reduce((sum, d) => sum + (d.meals?.length || 0), 0)
+    recordUsage('meal_plan', {
+      title: `${plan.plan_type === 'day' ? '一日' : '一周'}膳食方案`,
+      summary: `${(plan.summary_text || '已生成个性化食谱').slice(0, 80)}${mealCount ? ` · 共 ${mealCount} 餐` : ''}`,
+      payload: { plan },
+    })
     toast('请确认后再保存方案')
   } else toast(res?.message || '生成失败')
 }

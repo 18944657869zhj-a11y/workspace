@@ -1,5 +1,6 @@
 <script setup>
 import { localDate } from '../api'
+import { INGREDIENT_CATEGORIES, INGREDIENT_LOCATIONS, LEFTOVER_CATEGORY } from '../fridge-utils'
 
 const item = defineModel({ type: Object, required: true })
 defineProps({
@@ -12,8 +13,8 @@ const emit = defineEmits(['remove'])
 
 const estimated = (field) => item.value.estimated_fields?.includes(field)
 const changeType = () => {
-  if (item.value.item_type === 'leftover') item.value.category = '剩菜'
-  else if (item.value.category === '剩菜') item.value.category = '蔬果'
+  if (item.value.item_type === 'leftover') item.value.category = LEFTOVER_CATEGORY
+  else if (item.value.category === LEFTOVER_CATEGORY) item.value.category = '蔬果'
 }
 const updateExp = (useTodayFallback = false) => {
   const days = Number(item.value.shelf_life_days)
@@ -40,11 +41,11 @@ const updateExp = (useTodayFallback = false) => {
       <label class="form-row"><span>名称</span><input v-model="item.name" placeholder="请输入名称" maxlength="50"></label>
       <label class="form-row"><span>别名</span><input v-model="item.alias" placeholder="可选，便于搜索" maxlength="50"></label>
       <label v-if="item.item_type !== 'leftover'" class="form-row"><span>食材类型 <small v-if="showAi && estimated('category')" class="ai-tag">AI建议</small></span>
-        <select v-model="item.category"><option value="谷薯">谷薯</option><option value="蔬果">蔬果</option><option value="肉蛋">肉蛋</option><option value="豆奶">豆奶</option><option value="其他">其他</option></select>
+        <select v-model="item.category"><option v-for="c in INGREDIENT_CATEGORIES" :key="c" :value="c">{{ c }}</option></select>
       </label>
       <label class="form-row"><span>数量</span><input v-model="item.quantity" placeholder="如 3个、500g、1盒" maxlength="30"></label>
       <label class="form-row"><span>存放位置 <small v-if="showAi && estimated('location')" class="ai-tag">AI建议</small></span>
-        <select v-model="item.location"><option value="冷藏">冷藏</option><option value="冷冻">冷冻</option><option value="常温">常温</option></select>
+        <select v-model="item.location"><option v-for="loc in INGREDIENT_LOCATIONS" :key="loc" :value="loc">{{ loc }}</option></select>
       </label>
       <label class="form-row"><span>{{ item.item_type === 'leftover' ? '放入冰箱日期' : '生产日期' }}</span><input v-model="item.production_date" type="date" @change="updateExp(false)"></label>
       <label class="form-row"><span>{{ item.item_type === 'leftover' ? '建议食用天数' : '保质期(天)' }} <small v-if="showAi && estimated('shelf_life_days')" class="ai-tag">AI建议</small></span>

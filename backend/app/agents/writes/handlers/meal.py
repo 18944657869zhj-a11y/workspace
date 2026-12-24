@@ -6,6 +6,7 @@ from typing import Any
 
 from app.agents.writes.extract import (
     MEAL_EN,
+    clean_food_name,
     fill_meal_weights,
     foods_from_meal_text,
     llm_extract,
@@ -24,7 +25,7 @@ def prepare_log_meal(ctx: dict[str, Any]) -> dict[str, Any]:
     for item in extracted.get("foods") or []:
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name") or "").strip()
+        name = clean_food_name(item.get("name"))
         try:
             weight = float(item.get("weight_g") or 0)
         except (TypeError, ValueError):

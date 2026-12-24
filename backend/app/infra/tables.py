@@ -94,6 +94,9 @@ class UserProfile(AuditMixin, Base):
     allergens: Mapped[str] = mapped_column(Text, default="[]", comment="过敏原列表 JSON")
     avoid_foods: Mapped[str] = mapped_column(Text, default="[]", comment="忌口食材列表 JSON")
     preferences: Mapped[str] = mapped_column(Text, default="[]", comment="口味偏好 JSON")
+    profile_completed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", comment="是否已完成首次个人信息填写"
+    )
 
     user: Mapped[User] = relationship(back_populates="profile")
 
@@ -161,7 +164,7 @@ class FridgeItem(AuditMixin, Base):
         String(10), default="冷藏", comment="存放位置：冷藏/冷冻/常温"
     )
     category: Mapped[str] = mapped_column(
-        String(10), default="其他", comment="食材分类：谷薯/蔬果/肉蛋/豆奶/其他"
+        String(10), default="其他", comment="食材分类：谷薯/蔬果/肉蛋/豆奶/剩菜/其他"
     )
     expiry_date: Mapped[date | None] = mapped_column(
         Date, nullable=True, index=True, comment="保质期截止日期，NULL 表示未设置"
@@ -374,3 +377,22 @@ class UserMemory(AuditMixin, Base):
     content: Mapped[str] = mapped_column(String(1000), comment="事实内容")
     source_session_id: Mapped[str] = mapped_column(String(36), default="", comment="来源会话ID")
     status: Mapped[str] = mapped_column(String(20), default="active", comment="active / discarded")
+
+
+class UsageRecord(AuditMixin, Base):
+    """功能使用记录：每次功能调用产出的结果快照，供历史记录回看。"""
+
+    __tablename__ = "usage_records"
+    __table_args__ = {"comment": "功能使用记录表：记录用户各功能的使用与生成结果"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, comment="所属用户ID"
+    )
+    feature_key: Mapped[str] = mapped_column(String(40), index=True, comment="功能标识，如 meal_recognize")
+    feature_name: Mapped[str] = mapped_column(String(30), default="", comment="功能展示名称")
+    title: Mapped[str] = mapped_column(String(120), default="", comment="本次使用记录标题")
+    summary: Mapped[str] = mapped_column(String(500), default="", comment="一句话结果摘要")
+    payload_json: Mapped[str] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), default="{}", comment="生成结果结构化 JSON"
+    )
