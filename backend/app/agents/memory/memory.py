@@ -200,6 +200,36 @@ def needs_summary(message_count: int, window: int = _MAX_MESSAGES) -> bool:
     return message_count > window
 
 
+def avoid_food_from_memory(content: str, kind: str = "") -> str:
+    """从忌口记忆里抽出食材名；过敏条目不走这条，避免和档案过敏原混用。"""
+    text = re.sub(r"\s+", "", str(content or ""))
+    if not text or "过敏" in text:
+        return ""
+    raw_kind = str(kind or "").strip().lower()
+    if raw_kind not in {"", "avoid"} and not re.search(r"(不吃|忌口|不要放|不要加|不要吃)", text):
+        return ""
+    text = re.sub(r"^(不吃|忌口|不要放|不要加|不要吃)", "", text)
+    return text.strip("的了：:，,。")
+
+
+def merged_avoid_foods(profile: dict[str, Any] | None, rows: list[Any] | None) -> list[str]:
+    """档案忌口加上已生效的普通忌口记忆，供本轮安全过滤立即使用。"""
+    out: list[str] = []
+    for item in list((profile or {}).get("avoid_foods") or []):
+        name = str(item).strip()
+        if name and name not in out:
+            out.append(name)
+    for row in rows or []:
+        kind = _row_kind(row)
+        content = _row_content(row)
+        if kind != "avoid" and "忌口" not in content and "不吃" not in content:
+            continue
+        name = avoid_food_from_memory(content, kind)
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
 def profile_safety_text(profile: dict[str, Any] | None) -> str:
     """把过敏原、忌口、目标写成必须遵守的系统约束。"""
     # 没有档案时不注入虚构的“无过敏”，避免把缺数据误解为已确认安全。
@@ -257,6 +287,54 @@ def memories_text(rows: list[Any], limit: int = _MAX_MEMORIES) -> str:
     if not sections:
         return ""
     return "用户长期记忆（只能依据以下内容，不要编造）：\n" + "\n".join(sections)
+
+
+_DIET_WORKFLOWS = frozenset({"kitchen", "meals", "meal_plan", "nutrition", "fridge_status", "shiyun"})
+_ASK_ALL_MEMORY = re.compile(r"(记忆|偏好|习惯|忌口|你记得|记住了什么)")
+_DIET_CUE = re.compile(r"(吃|菜|餐|口味|推荐|做什么|晚饭|午饭|早饭)")
+
+
+def select_memories_for_turn(rows: list[Any], user_text: str = "", workflow: str = "") -> list[Any]:
+    """按本轮任务挑选要注入的已生效记忆；忌口和过敏始终保留。"""
+    text = str(user_text or "")
+    intent = str(workflow or "")
+    if intent == "profile" or _ASK_ALL_MEMORY.search(text):
+        return list(rows)
+    selected: list[Any] = []
+    diet = intent in _DIET_WORKFLOWS or (not intent and bool(_DIET_CUE.search(text)))
+    for row in rows:
+        kind = _row_kind(row).strip() or "other"
+        content = _row_content(row)
+        if kind == "avoid" or "过敏" in content:
+            selected.append(row)
+            continue
+        if diet and kind in {"taste", "habit"}:
+            selected.append(row)
+            continue
+        if intent in {"", "chitchat"} and kind == "taste":
+            selected.append(row)
+    return selected
+
+
+def memory_notice_key(user_id: int, session_id: str) -> str:
+    return f"asst_memory_notice:{int(user_id)}:{session_id or user_id}"
+
+
+def push_memory_notice(user_id: int, session_id: str, notice: dict[str, Any]) -> None:
+    if not session_id or not notice:
+        return
+    key = memory_notice_key(user_id, session_id)
+    rows = cache_get(key)
+    items = list(rows) if isinstance(rows, list) else []
+    items.append(notice)
+    cache_set(key, items, ttl_sec=3600)
+
+
+def pop_memory_notices(user_id: int, session_id: str) -> list[dict[str, Any]]:
+    key = memory_notice_key(user_id, session_id)
+    rows = cache_get(key)
+    cache_delete(key)
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def memory_snapshot_key(user_id: int, session_id: str) -> str:

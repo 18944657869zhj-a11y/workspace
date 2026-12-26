@@ -50,27 +50,22 @@ def _load_thresholds() -> dict[str, Any]:
     return defaults
 
 
-def _predict(row: dict[str, Any]) -> str:
-    """预测意图：优先走阶段 2 的 resolve_turn，未落地时回落当前 resolve_intent 并带上上下文。"""
+def _decide(row: dict[str, Any]):
+    """走一次理解入口，带上 previous_workflow 与 draft。"""
+    from app.agents.understanding.resolver import resolve_turn
+
     text = str(row.get("utterance") or "")
     previous = str(row.get("previous_workflow") or "")
     draft = row.get("draft")
-    try:
-        from app.agents.understanding.resolver import resolve_turn  # type: ignore
-    except Exception:  # noqa: BLE001
-        resolve_turn = None
-    if resolve_turn is not None:
-        try:
-            decided = resolve_turn(text, previous_workflow=previous, draft=draft)
-        except TypeError:
-            # 兼容尚未接受 draft 形参的 resolver 版本。
-            decided = resolve_turn(text, previous_workflow=previous)
-        if isinstance(decided, dict):
-            return str(decided.get("intent") or "")
-        return str(getattr(decided, "intent", "") or "")
-    from app.agents.understanding.resolver import resolve_intent
+    return resolve_turn(text, previous_workflow=previous, draft=draft)
 
-    return str(resolve_intent(text, previous_workflow=previous or None))
+
+def _predict(row: dict[str, Any]) -> str:
+    """预测意图：走 resolve_turn，带上 previous_workflow 与 draft。"""
+    decided = _decide(row)
+    if isinstance(decided, dict):
+        return str(decided.get("intent") or "")
+    return str(getattr(decided, "intent", "") or "")
 
 
 def eval_intent() -> dict[str, Any]:
@@ -90,8 +85,10 @@ def eval_intent() -> dict[str, Any]:
             misses.append({"utterance": str(row["utterance"]), "expect": expect, "got": pred})
         if row.get("is_write_turn"):
             write_total += 1
-            # 写轮必须判回对应写专科，才可能进入写准备/确认卡或明确追问。
-            if pred == expect and pred in WRITE_FLOWS:
+            decided = _decide(row)
+            action = str(getattr(decided, "write_action", "") or "")
+            # 写轮必须给出写动作，并且意图落在对应写专科。
+            if pred == expect and pred in WRITE_FLOWS and action:
                 write_ok += 1
 
     per_intent_recall: dict[str, float] = {

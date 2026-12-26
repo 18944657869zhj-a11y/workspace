@@ -40,10 +40,6 @@ WRITE_LABELS = {
 # 只有这些意图允许进入写流程与写判定；厨房、指南等专科不在此列。
 WRITE_FLOWS = frozenset({"fridge_status", "meals", "profile", "meal_plan", "nutrition"})
 
-# 添加动词抽成片段供意图正则和食材名抽取共用，避免两套关键词口径不一致。
-ADD_VERBS = r"加一份|加一个|加个|加份|加点|加一点|添加|加上|放进去|放入|放进|加进去|加进"
-
-
 class ItemIdArgs(BaseModel):
     # 冰箱更新和删除共用正整数主键约束，页面 seq 或删除件数不能通过该模型冒充 item_id。
     item_id: int = Field(gt=0)

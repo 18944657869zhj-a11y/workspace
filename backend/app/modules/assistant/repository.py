@@ -79,13 +79,18 @@ class AssistantRepository:
 
     def list_memories(self, user_id: int, limit: int = 50) -> list[UserMemory]:
         """只取 active 记忆条目，按更新时间倒序；上限仅作异常数据兜底，容量由字符上限约束。"""
+        return self.list_memory_rows(user_id, statuses=("active",), limit=limit)
+
+    def list_memory_rows(
+        self, user_id: int, *, statuses: tuple[str, ...] = ("active",), limit: int = 50
+    ) -> list[UserMemory]:
         return list(
             self.session.scalars(
                 select(UserMemory)
                 .where(
                     UserMemory.user_id == user_id,
                     UserMemory.is_deleted.is_(False),
-                    UserMemory.status == "active",
+                    UserMemory.status.in_(statuses),
                 )
                 .order_by(UserMemory.updated_at.desc(), UserMemory.id.desc())
                 .limit(limit)
@@ -99,6 +104,9 @@ class AssistantRepository:
             "target": str(row.target or target_for_kind(row.kind)),
             "kind": str(row.kind or "other"),
             "content": str(row.content or ""),
+            "status": str(row.status or "active"),
+            "source": str(getattr(row, "source", "") or "explicit"),
+            "sensitivity": str(getattr(row, "sensitivity", "") or "preference"),
         }
 
     @staticmethod
@@ -140,26 +148,46 @@ class AssistantRepository:
         kind: str,
         content: str,
         source_session_id: str = "",
+        status: str = "active",
+        source: str = "explicit",
+        sensitivity: str = "preference",
     ) -> tuple[UserMemory | None, dict | None]:
         """有界 add：重复拒绝；超出目标通道字符上限返回 memory_full（含当前条目与使用率）。"""
-        rows = self.list_memories(user_id, limit=200)
-        if self._duplicate_of(rows, target, content) is not None:
+        # 候选不占生效容量，但要和已生效、待确认条目一起查重，避免同一句话存两份。
+        known = self.list_memory_rows(user_id, statuses=("active", "candidate"), limit=200)
+        rows = [row for row in known if str(row.status or "") == "active"]
+        duplicate = self._duplicate_of(known, target, content)
+        if duplicate is not None:
+            # 用户后来明确确认时，把先前推断出的候选收成生效记忆。
+            if status == "active" and str(duplicate.status or "") == "candidate":
+                adopted, err = self.adopt_memory(duplicate)
+                if adopted is not None:
+                    # 用户后来明确说出时，候选改记为明确来源，记忆中心才能显示「你明确告诉我的」。
+                    if source in {"explicit", "manual"}:
+                        adopted.source = source
+                    if sensitivity in {"preference", "safety", "health"}:
+                        adopted.sensitivity = sensitivity
+                    self.session.flush()
+                return adopted, err
             return None, {"error": "duplicate", "message": "未添加重复项", "usage": memory_usage_breakdown(rows)}
-        limit = memory_char_limit(target)
-        used = sum(
-            len(str(row.content or ""))
-            for row in rows
-            if str(row.target or target_for_kind(row.kind)) == target
-        )
-        if used + len(content) > limit:
-            return None, self._full_error(rows, target, used, limit)
+        if status == "active":
+            limit = memory_char_limit(target)
+            used = sum(
+                len(str(row.content or ""))
+                for row in rows
+                if str(row.target or target_for_kind(row.kind)) == target
+            )
+            if used + len(content) > limit:
+                return None, self._full_error(rows, target, used, limit)
         row = UserMemory(
             user_id=user_id,
             target=target,
             kind=kind,
             content=content,
             source_session_id=source_session_id,
-            status="active",
+            status=status if status in {"active", "candidate"} else "active",
+            source=source if source in {"explicit", "inferred", "manual"} else "explicit",
+            sensitivity=sensitivity if sensitivity in {"preference", "safety", "health"} else "preference",
         )
         self.session.add(row)
         self.session.flush()
@@ -243,9 +271,29 @@ class AssistantRepository:
                 UserMemory.id == memory_id,
                 UserMemory.user_id == user_id,
                 UserMemory.is_deleted.is_(False),
-                UserMemory.status == "active",
+                UserMemory.status.in_(("active", "candidate")),
             )
         )
+
+    def adopt_memory(self, row: UserMemory) -> tuple[UserMemory | None, dict | None]:
+        """把候选收成生效记忆；容量不够时保持候选，不静默丢掉。"""
+        if str(row.status or "") != "candidate":
+            return row, None
+        rows = self.list_memories(int(row.user_id), limit=200)
+        target = str(row.target or target_for_kind(row.kind))
+        if self._duplicate_of(rows, target, str(row.content or "")) is not None:
+            return None, {"error": "duplicate", "message": "未添加重复项", "usage": memory_usage_breakdown(rows)}
+        limit = memory_char_limit(target)
+        used = sum(
+            len(str(item.content or ""))
+            for item in rows
+            if str(item.target or target_for_kind(item.kind)) == target
+        )
+        if used + len(str(row.content or "")) > limit:
+            return None, self._full_error(rows, target, used, limit)
+        row.status = "active"
+        self.session.flush()
+        return row, None
 
     def update_memory_by_id(
         self,
@@ -277,34 +325,6 @@ class AssistantRepository:
         row.target = target
         self.session.flush()
         return row, None
-
-    def get_memory(self, user_id: int, kind: str) -> UserMemory | None:
-        """兼容旧调用：按 kind 取最近一条 active 记忆。"""
-        for row in self.list_memories(user_id, limit=200):
-            if str(row.kind or "") == kind:
-                return row
-        return None
-
-    def upsert_memory(
-        self,
-        *,
-        user_id: int,
-        kind: str,
-        content: str,
-        source_session_id: str,
-    ) -> UserMemory:
-        """兼容旧调用：kind 推断通道并 add；重复返回已有条目。"""
-        target = target_for_kind(kind)
-        rows = self.list_memories(user_id, limit=200)
-        dup = self._duplicate_of(rows, target, content)
-        if dup is not None:
-            return dup
-        row, err = self.add_memory(
-            user_id=user_id, target=target, kind=kind, content=content, source_session_id=source_session_id
-        )
-        if row is None:
-            raise ValueError((err or {}).get("message") or "记忆写入失败")
-        return row
 
     def discard_memory(self, row: UserMemory) -> None:
         # 作废旧记忆：标 discarded + 软删，而不是物理删行

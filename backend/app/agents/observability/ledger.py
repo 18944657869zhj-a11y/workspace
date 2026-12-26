@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import time
 import uuid
 from contextvars import ContextVar
@@ -16,7 +14,9 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 
-logger = logging.getLogger("assistant.turn")
+from app.core.logging import get_logger
+
+logger = get_logger("turn")
 
 # 本轮观测上下文：started 用于 ms.total；card/commit 由写链路 best-effort 写入。
 _TURN_OBS: ContextVar[dict[str, Any]] = ContextVar("assistant_turn_obs", default={})
@@ -70,12 +70,30 @@ def note_commit(decision: str, name: str, result: Any) -> None:
         pass
 
 
+def ledger_summary(ledger: dict[str, Any]) -> str:
+    """把回合账本收成终端一行：意图、来源、工具、是否降级、总耗时。"""
+    intent = ledger.get("intent") if isinstance(ledger.get("intent"), dict) else {}
+    skills = ledger.get("skills") if isinstance(ledger.get("skills"), dict) else {}
+    agent = ledger.get("agent") if isinstance(ledger.get("agent"), dict) else {}
+    degraded = ledger.get("degraded") if isinstance(ledger.get("degraded"), dict) else {}
+    ms = ledger.get("ms") if isinstance(ledger.get("ms"), dict) else {}
+    tools = skills.get("tools") or agent.get("tool_calls") or []
+    if isinstance(tools, list):
+        tool_text = ",".join(str(item) for item in tools[:6]) or "-"
+    else:
+        tool_text = str(tools)
+    return (
+        f"intent={intent.get('value') or '-'} source={intent.get('source') or '-'} "
+        f"tools={tool_text} degraded={bool(degraded.get('flag'))} {int(ms.get('total') or 0)}ms"
+    )
+
+
 def publish_ledger(ledger: dict[str, Any]) -> None:
     """账本写入点 2/3：结构化日志 + Langfuse trace metadata。失败静默忽略。"""
     if not isinstance(ledger, dict) or not ledger:
         return
     try:
-        logger.info("assistant_turn %s", json.dumps(ledger, ensure_ascii=False, default=str))
+        logger.info("%s", ledger_summary(ledger))
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -93,7 +111,6 @@ class IntentSection:
     source: str = "unknown"
     confidence: float | None = None
     reason: str = ""
-    needs_rewrite: bool = False
     write_hint: str = ""
 
 
@@ -105,7 +122,6 @@ class TurnLedger:
     turn: int = 0
     intent: IntentSection = field(default_factory=IntentSection)
     boundary: dict[str, Any] = field(default_factory=lambda: {"inject": False, "medical": False, "label": False})
-    rewrite: dict[str, Any] = field(default_factory=lambda: {"changed": False, "ms": 0})
     degraded: dict[str, Any] = field(default_factory=lambda: {"flag": False, "detail": ""})
     skills: dict[str, Any] = field(default_factory=lambda: {"name": "", "tools": []})
     prefetch: dict[str, Any] = field(default_factory=lambda: {"tools": [], "ok": True, "ms": 0})
@@ -138,8 +154,6 @@ def ledger_for_result(
         source = str(decision.get("source") or result.get("intent_source") or "unknown")
         prefetch = result.get("prefetch")
         prefetch = prefetch if isinstance(prefetch, dict) else {}
-        rewrite = result.get("rewrite")
-        rewrite = rewrite if isinstance(rewrite, dict) else {}
         tool_calls = result.get("agent_tool_calls")
         # 提交信息优先级：调用方传入（由 ToolMessage 提取）> 本轮写链路 ContextVar 记录。
         commit_info = commit if commit is not None else obs.get("commit")
@@ -159,17 +173,12 @@ def ledger_for_result(
                 source=source,
                 confidence=decision.get("confidence"),
                 reason=str(decision.get("reason") or ""),
-                needs_rewrite=bool(decision.get("needs_rewrite") or False),
                 write_hint=str(decision.get("write_hint") or ""),
             ),
             boundary={
                 "inject": False,
                 "medical": intent_value == "refuse_or_handoff" and source == "boundary",
                 "label": intent_value == "label" and source == "boundary",
-            },
-            rewrite={
-                "changed": bool(rewrite.get("changed") or False),
-                "ms": int(rewrite.get("ms") or 0),
             },
             degraded={
                 "flag": bool(decision.get("degraded") or False),

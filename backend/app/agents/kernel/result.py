@@ -90,6 +90,14 @@ def claimed_write_without_commit(answer: str, messages: list[Any]) -> bool:
             and _tool_message_committed(msg)
         ):
             return False
+        if isinstance(msg, ToolMessage) and str(getattr(msg, "name", "") or "") == "manage_memory":
+            raw = msg.content if isinstance(msg.content, str) else str(msg.content)
+            try:
+                data = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                data = {}
+            if isinstance(data, dict) and data.get("ok") is True:
+                return False
     return True
 
 

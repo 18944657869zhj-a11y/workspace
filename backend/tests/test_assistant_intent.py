@@ -1,35 +1,25 @@
-"""意图理解契约：边界/黏性/模型通道/兜底/单次判定。规则快照断言已迁黄金集。"""
+"""意图理解契约：硬边界、一次主模型理解、失败口径、单次判定。"""
 
 from __future__ import annotations
 
 import asyncio
 
-from app.agents.understanding.resolver import resolve_intent
-from app.agents.understanding.classify import RouteResult
 from app.agents.understanding.resolver import resolve_turn
+from app.agents.understanding.understand import UNDERSTAND_FEATURE, TurnUnderstand
+from tests.conftest import understand_fixture
 
 
-def _no_bert(monkeypatch) -> None:
-    # 测试环境不依赖本地 BERT 模型包；缺失时 resolver 必须打 degraded 标记并继续。
-    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: None)
-
-
-def test_forced_intent_param_removed(monkeypatch) -> None:
-    _no_bert(monkeypatch)
+def test_forced_intent_param_removed() -> None:
     import inspect
 
-    # 阶段 4 清理：强制意图通道已整体删除，解析器与兼容门面都不再接受 forced 参数。
     assert "forced" not in inspect.signature(resolve_turn).parameters
-    assert "forced" not in inspect.signature(resolve_intent).parameters
 
 
 def test_boundary_precedes_model(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-
     def boom(*_a, **_k):
-        raise AssertionError("硬边界不得调用分类模型")
+        raise AssertionError("硬边界不得调用理解模型")
 
-    monkeypatch.setattr("app.agents.understanding.classify.classify", boom)
+    monkeypatch.setattr("app.agents.understanding.resolver.understand_turn", boom)
     assert resolve_turn("帮我确诊一下是不是糖尿病").intent == "refuse_or_handoff"
     assert resolve_turn("我该吃什么药降血脂").intent == "refuse_or_handoff"
     assert resolve_turn("帮我看看配料表").intent == "label"
@@ -38,219 +28,121 @@ def test_boundary_precedes_model(monkeypatch) -> None:
     assert resolve_turn("帮我确诊一下是不是糖尿病").source == "boundary"
 
 
-def test_sticky_ack_and_contradiction(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-    for text in ("确定", "确认", "好的", "嗯"):
-        decision = resolve_turn(text, previous_workflow="fridge_status")
-        assert decision.intent == "fridge_status"
-        assert decision.source == "sticky"
-    decision = resolve_turn("没变啊", previous_workflow="profile")
-    assert decision.intent == "profile"
-    assert decision.source == "sticky"
-    # 没有上轮写流程时确认句不粘，交给语义分类
-    assert resolve_turn("确定").source != "sticky"
+def test_understand_returns_write_slots() -> None:
+    add_back = resolve_turn("1个西红柿加回去")
+    assert add_back.intent == "fridge_status"
+    assert add_back.write_action == "add_fridge_item"
+    assert add_back.slots["name"] == "西红柿"
+    assert add_back.slots["quantity"] == "1个"
+    again = resolve_turn("把1个西红柿加回去")
+    assert again.write_action == "add_fridge_item"
+    assert again.slots["name"] == "西红柿"
+    query = resolve_turn("冰箱里有什么临期的")
+    assert query.intent == "fridge_status"
+    assert not query.write_action
+    history = [
+        {"role": "user", "content": "帮我把西红柿删了"},
+        {"role": "assistant", "content": "已按确认从冰箱移除这件食材。"},
+    ]
+    pronoun = resolve_turn("把他删了", history=history, previous_workflow="fridge_status")
+    assert pronoun.write_action == "delete_fridge_item"
+    assert pronoun.slots["name"] == "西红柿"
 
 
-def test_draft_delete_followup_sticks_to_fridge(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-    decision = resolve_turn(
-        "删掉",
-        previous_workflow="fridge_status",
-        draft={"action": "delete_fridge_item", "item_ids": [1]},
-    )
+def test_query_is_not_pulled_into_delete_by_history() -> None:
+    history = [
+        {"role": "user", "content": "帮我把西红柿删了"},
+        {"role": "assistant", "content": "已按确认从冰箱移除这件食材。"},
+    ]
+    decision = resolve_turn("冰箱里有什么临期的", history=history, previous_workflow="fridge_status")
     assert decision.intent == "fridge_status"
-    assert decision.source == "sticky"
-
-
-def test_qwen_channel_marks_bert_degraded(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-    decision = resolve_turn("冰箱里有什么临期的")
-    assert decision.intent == "fridge_status"
-    assert decision.source == "qwen"
-    assert decision.degraded is True
-    assert "bert_unavailable" in decision.degraded_detail
-
-
-def test_qwen_failed_falls_back_to_main_model(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-    calls: list[bool] = []
-
-    def flaky(text, *, previous_workflow="", draft_action="", fast=True):
-        calls.append(fast)
-        if fast:
-            raise RuntimeError("ollama down")
-        return RouteResult(intent="kitchen", reason="main")
-
-    monkeypatch.setattr("app.agents.understanding.classify.classify", flaky)
-    decision = resolve_turn("推荐个菜谱")
-    assert decision.intent == "kitchen"
-    assert decision.source == "llm"
-    assert decision.degraded is True
-    assert "qwen_failed" in decision.degraded_detail
-    assert calls == [True, False]
+    assert not decision.write_action
 
 
 def test_models_unavailable_fallback_is_degraded(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-
     def boom(*_a, **_k):
         raise RuntimeError("down")
 
-    monkeypatch.setattr("app.agents.understanding.classify.classify", boom)
+    monkeypatch.setattr("app.agents.understanding.resolver.understand_turn", boom)
     decision = resolve_turn("冰箱里有什么临期的")
-    assert decision.intent == "chitchat"
     assert decision.source == "fallback"
     assert decision.degraded is True
-    assert "llm_failed" in decision.degraded_detail
+    assert decision.understand_failed is True
+    assert "understand_failed" in decision.degraded_detail
+
+
+def test_invalid_intent_is_understand_failed(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.understand_turn",
+        lambda *a, **k: TurnUnderstand.model_construct(intent="not-an-intent", write_action=""),
+    )
+    decision = resolve_turn("随便聊聊")
+    assert decision.understand_failed is True
+    assert decision.source == "fallback"
+
+
+def test_illegal_write_action_is_dropped(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.understand_turn",
+        lambda *a, **k: understand_fixture("帮我把牛奶加到冰箱", intent="fridge_status", write_action="rm_rf", name="牛奶"),
+    )
+    decision = resolve_turn("帮我把牛奶加到冰箱")
+    assert decision.write_action == ""
+    assert decision.write_hint == ""
+
+
+def test_taste_and_avoid_patch_defers_to_memory(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.understand_turn",
+        lambda *a, **k: understand_fixture(
+            "记住我不吃葱",
+            intent="profile",
+            write_action="patch_profile",
+            avoid_foods_add=["葱"],
+        ),
+    )
+    decision = resolve_turn("记住我不吃葱")
+    assert decision.write_action == ""
+    monkeypatch.setattr(
+        "app.agents.understanding.resolver.understand_turn",
+        lambda *a, **k: understand_fixture(
+            "我对虾过敏",
+            intent="profile",
+            write_action="patch_profile",
+            allergens_add=["虾"],
+        ),
+    )
+    allergy = resolve_turn("我对虾过敏")
+    assert allergy.write_action == "patch_profile"
 
 
 def test_medical_misclassification_pulled_back_to_previous_write_flow(monkeypatch) -> None:
-    _no_bert(monkeypatch)
     monkeypatch.setattr(
-        "app.agents.understanding.classify.classify",
-        lambda *a, **k: RouteResult(intent="refuse_or_handoff", reason="mis"),
+        "app.agents.understanding.resolver.understand_turn",
+        lambda *a, **k: understand_fixture("记午饭", intent="refuse_or_handoff"),
     )
     decision = resolve_turn("记午饭", previous_workflow="meals")
-    # 没有硬医疗词时，模型误报医疗要拉回上轮写流程（原三处重复分支合并为这一处）
     assert decision.intent == "meals"
 
 
-def test_draft_pullback_when_model_drifts_to_guide(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify",
-        lambda *a, **k: RouteResult(intent="guide", reason="drift"),
-    )
-    decision = resolve_turn(
-        "我不知道多少克", previous_workflow="meals", draft={"action": "log_meal"}
-    )
-    assert decision.intent == "meals"
-    assert decision.source == "sticky"
+def test_understand_feature_is_not_fast_model(monkeypatch) -> None:
+    seen: list[str] = []
 
+    def fake_structured(schema, system, user, *, feature="chat", **kwargs):
+        seen.append(feature)
+        assert "当前用户原话" in user
+        return understand_fixture("冰箱里有什么临期的", intent="fridge_status")
 
-def test_draft_pullback_from_nutrition_only_for_non_nutrition_followup(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify",
-        lambda *a, **k: RouteResult(intent="nutrition", reason="drift"),
-    )
-    # 记餐克重追问：qwen 误判成 nutrition，但文本没有营养查询词，应被草稿拉回记餐
-    decision = resolve_turn(
-        "你不知道多少克吗", previous_workflow="meals", draft={"action": "log_meal"}
-    )
-    assert decision.intent == "meals"
-    assert decision.source == "sticky"
-    assert decision.reason == "draft_pullback:log_meal"
-    # 真正问营养/热量：保留 nutrition，不被草稿吞掉
-    decision = resolve_turn(
-        "今天热量够不够", previous_workflow="meals", draft={"action": "log_meal"}
-    )
-    assert decision.intent == "nutrition"
+    monkeypatch.setattr("app.agents.understanding.understand.invoke_structured", fake_structured)
+    from app.agents.understanding.understand import understand_turn
 
-
-def test_write_hint_from_classifier_is_sanitized(monkeypatch) -> None:
-    _no_bert(monkeypatch)
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify",
-        lambda *a, **k: RouteResult(intent="fridge_status", reason="add"),
-    )
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify_write_hint",
-        lambda *a, **k: "write",
-    )
-    decision = resolve_turn("帮我把牛奶加到冰箱")
-    assert decision.write_hint == "write"
-    # 兼容直接返回动作名；非法值清零
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify_write_hint",
-        lambda *a, **k: "add_fridge_item",
-    )
-    assert resolve_turn("帮我把牛奶加到冰箱").write_hint == "add_fridge_item"
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify_write_hint",
-        lambda *a, **k: "rm_rf",
-    )
-    assert resolve_turn("帮我把牛奶加到冰箱").write_hint == ""
-    # 非写流程意图不额外调用写轮提示
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify",
-        lambda *a, **k: RouteResult(intent="guide", reason="x"),
-    )
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify_write_hint",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("non-write intent must not call hint")),
-    )
-    assert resolve_turn("随便聊聊").write_hint == ""
-
-
-def test_bert_qwen_consensus_and_dispute_arbitration(monkeypatch) -> None:
-    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: {"stub": True})
-    # 一致：采信共识，source=bert 并带上 BERT 置信度
-    monkeypatch.setattr(
-        "app.agents.understanding.resolver.predict_intent",
-        lambda text: {"intent": "fridge_status", "confidence": 0.88, "source": "bert"},
-    )
-    monkeypatch.setattr(
-        "app.agents.understanding.classify.classify",
-        lambda *a, **k: RouteResult(intent="fridge_status", reason="q"),
-    )
-    decision = resolve_turn("冰箱里有什么临期的")
-    assert decision.source == "bert"
-    assert decision.reason == "consensus_bert_qwen"
-    assert decision.confidence == 0.88
-
-    # 不一致：主模型仲裁（fast=False），保留 qwen 结果作为参考
-    seen: list[bool] = []
-
-    def clf(text, *, previous_workflow="", draft_action="", fast=True):
-        seen.append(fast)
-        return RouteResult(intent="meals" if fast else "profile", reason="x")
-
-    monkeypatch.setattr("app.agents.understanding.classify.classify", clf)
-    monkeypatch.setattr(
-        "app.agents.understanding.resolver.predict_intent",
-        lambda text: {"intent": "guide", "confidence": 0.98, "source": "bert"},
-    )
-    decision = resolve_turn("把忌口里的香菜去掉")
-    assert seen == [True, False]
-    assert decision.intent == "profile"
-    assert decision.source == "llm"
-    assert "arbitrate" in decision.reason
-
-    # 仲裁失败：保留 qwen 结果并标 degraded
-    def flaky(text, *, previous_workflow="", draft_action="", fast=True):
-        if fast:
-            return RouteResult(intent="meals", reason="q")
-        raise RuntimeError("arbiter down")
-
-    monkeypatch.setattr("app.agents.understanding.classify.classify", flaky)
-    decision = resolve_turn("把午餐删了")
-    assert decision.intent == "meals"
-    assert decision.source == "qwen"
-    assert decision.degraded is True
-    assert "arbiter_failed" in decision.degraded_detail
-
-
-def test_qwen_failed_uses_bert_prior(monkeypatch) -> None:
-    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: {"stub": True})
-    monkeypatch.setattr(
-        "app.agents.understanding.resolver.predict_intent",
-        lambda text: {"intent": "fridge_status", "confidence": 0.88, "source": "bert"},
-    )
-
-    def boom(*_a, **_k):
-        raise RuntimeError("ollama down")
-
-    monkeypatch.setattr("app.agents.understanding.classify.classify", boom)
-    decision = resolve_turn("冰箱里有什么临期的")
-    assert decision.intent == "fridge_status"
-    assert decision.source == "bert"
-    assert decision.degraded is True
-    assert "qwen_failed" in decision.degraded_detail
+    understand_turn("冰箱里有什么临期的")
+    assert seen == [UNDERSTAND_FEATURE]
+    assert UNDERSTAND_FEATURE not in {"assistant", "assistant_rewrite"}
+    assert UNDERSTAND_FEATURE == "assistant_understand"
 
 
 def test_understand_node_decides_once_and_ledger_has_source(monkeypatch) -> None:
-    _no_bert(monkeypatch)
     from langchain_core.messages import HumanMessage
 
     from app.agents.kernel.graph import understand_node
@@ -289,12 +181,11 @@ def test_understand_node_decides_once_and_ledger_has_source(monkeypatch) -> None
         }
     )
     assert ledger["intent"]["source"] == out["intent_decision"]["source"]
-    assert ledger["degraded"]["flag"] is True
+    assert ledger["degraded"]["flag"] is False
     assert ledger["agent"]["rounds"] == 1
 
 
-def test_prepare_run_has_no_decision_entry(monkeypatch) -> None:
-    _no_bert(monkeypatch)
+def test_prepare_run_has_no_decision_entry() -> None:
     from app.agents.kernel import runtime
 
     _graph, _config, payload = asyncio.run(
@@ -417,12 +308,11 @@ def test_turn_ledger_sections_and_debug_card_detail() -> None:
         "agent_tool_calls": [{"name": "get_profile", "guarded": False}],
         "agent_ms": 34,
         "skill_tools": ["get_profile"],
-        "rewrite": {"changed": True, "ms": 5},
     }
     led = L.ledger_for_result(state)
     assert led["turn"] == 2
     assert led["boundary"] == {"inject": False, "medical": True, "label": False}
-    assert led["rewrite"] == {"changed": True, "ms": 5}
+    assert "rewrite" not in led
     assert led["prefetch"]["ms"] == 12
     assert led["agent"]["ms"] == 34
     assert led["commit"] == {"decision": "approve", "name": "delete_meal", "result": {"ok": True}}
@@ -469,8 +359,7 @@ def test_debug_scope_enables_step_events_and_publish_ledger(monkeypatch) -> None
     assert meta_seen["decision"]["trace_id"] == "t1"
 
 
-def test_metrics_record_intent_decisions(monkeypatch) -> None:
-    _no_bert(monkeypatch)
+def test_metrics_record_intent_decisions() -> None:
     from app.agents.observability import metrics
 
     metrics.reset()
@@ -523,8 +412,6 @@ def test_step_events_cover_understand_and_agent(monkeypatch) -> None:
     monkeypatch.setattr(
         "langgraph.config.get_stream_writer", lambda: (lambda payload: captured.append(payload))
     )
-    _no_bert(monkeypatch)
-
     class _Model:
         def bind_tools(self, tools):
             return self
@@ -598,38 +485,8 @@ def test_graph_nodes_bind_trace_parent_context() -> None:
         assert spans.current_trace_parent() is None
 
 
-def test_bert_high_confidence_shortcut_skips_qwen(monkeypatch) -> None:
-    monkeypatch.setattr("app.agents.understanding.resolver._bundle", lambda: {"stub": True})
-    monkeypatch.setattr(
-        "app.agents.understanding.resolver.predict_intent",
-        lambda text: {"intent": "fridge_status", "confidence": 0.93, "source": "bert"},
-    )
-
-    def must_not_call(*_a, **_k):
-        raise AssertionError("BERT >= 0.9 时不应再调用 qwen1.5b")
-
-    monkeypatch.setattr("app.agents.understanding.classify.classify", must_not_call)
-    monkeypatch.setattr("app.agents.understanding.classify.classify_write_hint", must_not_call)
+def test_query_understand_has_empty_write_action() -> None:
     decision = resolve_turn("冰箱里有什么快过期的")
     assert decision.intent == "fridge_status"
-    assert decision.source == "bert"
-    assert decision.reason == "bert_high_confidence_skip_qwen"
-    assert decision.confidence == 0.93
-    assert decision.write_hint == ""
-
-    # guide/meal_plan/nutrition 在黄金集高置信仍会误判，保留 qwen 共识复核
-    monkeypatch.setattr(
-        "app.agents.understanding.resolver.predict_intent",
-        lambda text: {"intent": "nutrition", "confidence": 0.99, "source": "bert"},
-    )
-    seen: list[bool] = []
-
-    def clf(text, *, previous_workflow="", draft_action="", fast=True):
-        seen.append(fast)
-        return RouteResult(intent="nutrition", reason="q")
-
-    monkeypatch.setattr("app.agents.understanding.classify.classify", clf)
-    decision = resolve_turn("今天热量够不够")
-    assert seen == [True]
-    assert decision.source == "bert"
-    assert decision.reason == "consensus_bert_qwen"
+    assert decision.source == "llm"
+    assert decision.write_action == ""

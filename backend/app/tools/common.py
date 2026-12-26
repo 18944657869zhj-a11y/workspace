@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.kernel.context import current_state, current_tools
 from app.agents.writes.flow import invoke_guarded_write
+from app.modules.assistant.memory_ops import profile_with_live_avoids
 from app.modules.profile.service import ProfileService
 from app.modules.recognize.schemas import ManualFoodItem
 from app.modules.recognize.service import RecognizeService
@@ -44,7 +45,7 @@ def preview_log_meal(
     """服务端换算记餐营养，供确认卡展示，不入库。"""
     parsed = parse_foods(foods)
     result = RecognizeService.analyze_manual_meal(parsed, meal_type=meal_type)
-    profile = ProfileService(session).get_profile(user_id)
+    profile = profile_with_live_avoids(session, user_id, ProfileService(session).get_profile(user_id))
     # 对照过敏原与忌口命中菜名，提前在确认卡上给出风险提示
     hits = [
         token

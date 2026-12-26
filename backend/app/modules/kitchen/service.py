@@ -30,7 +30,7 @@ from app.modules.kitchen.recipe_flow import (
     stream_recipes,
     suggest_recipes_sync,
 )
-from app.modules.kitchen.schemas import CookingStepsOut, DishReplaceOut
+from app.modules.kitchen.schemas import DishReplaceOut
 from app.modules.nutrition.service import NutritionService
 
 # 盲盒题库：本地静态池，随机抽题不依赖模型
@@ -78,13 +78,6 @@ class KitchenService:
     def __init__(self, session: Session | None = None) -> None:
         self.session = session
 
-    def suggest_recipes(self, meal_type: str, people_count: int, user_id: int) -> dict[str, Any]:
-        """与 SSE 共用 recipe_flow 入口。"""
-        if self.session is None:
-            raise AppException("缺少数据库会话", code=50000, status_code=500)
-        ctx = build_recipe_context(self.session, user_id, meal_type=meal_type)
-        return suggest_recipes_sync(user_id, meal_type, people_count, ctx=ctx)
-
     def clear_stock_recipes(self, user_id: int) -> dict[str, Any]:
         """临期食材名交给统一菜谱入口；编排在 kitchen，fridge 只提供库存数据。"""
         if self.session is None:
@@ -128,7 +121,6 @@ class KitchenService:
         ingredients: str = "",
         skill: str = "",
         followup: str = "",
-        thread_id: str = "",
         mode: str = "eat",
         dishes: int = 3,
     ) -> AsyncIterator[dict[str, Any]]:
@@ -148,7 +140,6 @@ class KitchenService:
             ingredients,
             skill,
             followup,
-            thread_id,
             mode,
             dishes,
             ctx=ctx,
@@ -232,19 +223,6 @@ class KitchenService:
             )
         except Exception as exc:  # noqa: BLE001
             raise AppException(f"点菜评估失败：{exc}", code=50000, status_code=500) from exc
-
-    def cooking_steps(self, dish_name: str, ingredients: str) -> dict[str, Any]:
-        """分步烹饪流程。"""
-        try:
-            return invoke_structured(
-                CookingStepsOut,
-                _COOKING_RULES,
-                f"教我做「{dish_name}」。现有食材：{ingredients or '不限'}。",
-                feature="kitchen_cook",
-                run_name="kitchen.cooking_steps",
-            ).model_dump()
-        except Exception as exc:  # noqa: BLE001
-            raise AppException(f"烹饪流程生成失败：{exc}", code=50000, status_code=500) from exc
 
     def check_label(
         self,

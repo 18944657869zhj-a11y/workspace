@@ -262,11 +262,11 @@ def test_chat_backfill_reflect_and_skip_duplicate_user(db, monkeypatch) -> None:
     sid = session["session_id"]
     seen: dict = {}
 
-    async def fake_run(**kwargs):
+    async def fake_stream(**kwargs):
         seen["packed"] = kwargs["packed_messages"]
-        return {"answer": "记下了", "intent": "chat", "active_workflow": "guide", "sources": [], "meta": {}}
+        yield ("result", {"answer": "记下了", "intent": "chat", "active_workflow": "guide", "sources": [], "meta": {}})
 
-    monkeypatch.setattr("app.modules.assistant.service.run_assistant", fake_run)
+    monkeypatch.setattr("app.modules.assistant.service.stream_assistant", fake_stream)
     monkeypatch.setattr(
         "app.modules.assistant.service.ProfileService.get_profile",
         lambda self, uid: {"allergens": ["花生"], "avoid_foods": ["香菜"], "preferences": [], "goal": "balanced"},
@@ -279,7 +279,11 @@ def test_chat_backfill_reflect_and_skip_duplicate_user(db, monkeypatch) -> None:
     )
     monkeypatch.setattr("app.modules.assistant.service.AssistantService._schedule_after_turn", lambda *a, **k: None)
 
-    asyncio.run(svc.chat(user.id, "我喝豆浆", session_id=sid))
+    async def chat_once(text: str, session_id: str) -> None:
+        async for _ in svc.chat_stream(user.id, text, session_id=session_id):
+            pass
+
+    asyncio.run(chat_once("我喝豆浆", sid))
     hist = svc.get_history(user.id, sid)
     assert [m["content"] for m in hist["messages"]] == ["我喝豆浆", "记下了"]
     assert "花生" in seen["packed"][0]["content"]
@@ -290,9 +294,10 @@ def test_chat_backfill_reflect_and_skip_duplicate_user(db, monkeypatch) -> None:
         "记下了",
         {"allergens": ["花生"], "avoid_foods": ["香菜"], "preferences": [], "goal": "balanced"},
     )
-    assert svc.repo.list_memories(user.id)[0].content == "喜欢豆浆"
+    assert svc.repo.list_memories(user.id) == []
+    assert svc.repo.list_memory_rows(user.id, statuses=("candidate",))[0].content == "喜欢豆浆"
 
-    asyncio.run(svc.chat(user.id, "豆浆配什么", session_id=sid))
+    asyncio.run(chat_once("豆浆配什么", sid))
     packed_text = " ".join(m["content"] for m in seen["packed"])
     assert "我喝豆浆" in packed_text
     assert "记下了" in packed_text
@@ -303,6 +308,6 @@ def test_chat_backfill_reflect_and_skip_duplicate_user(db, monkeypatch) -> None:
     svc.repo.add_message(
         AssistantMessage(session_id=resume_sid, user_id=user.id, role="user", content="刚才那句还在吗")
     )
-    asyncio.run(svc.chat(user.id, "刚才那句还在吗", session_id=resume_sid))
+    asyncio.run(chat_once("刚才那句还在吗", resume_sid))
     resume_hist = svc.get_history(user.id, resume_sid)
     assert [m["content"] for m in resume_hist["messages"]] == ["刚才那句还在吗", "记下了"]

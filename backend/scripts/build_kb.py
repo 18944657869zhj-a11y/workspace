@@ -3,6 +3,7 @@
 链路对齐 hm-insurance/agent-service 的 RAGPipeline：
 MinerU 解析出 Markdown（落 data/processed/kb 缓存）→ 标题结构感知切父块 →
 500 字重叠窗口切子块 → 先写父块再写子块，子块失败清掉本次写入，不留半篇。
+不做大模型改写 Markdown。
 
 用法（backend 目录）：
     python scripts/build_kb.py --parse-only      # 只解析，产出 data/processed/kb/*.md
@@ -22,14 +23,11 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core.config import get_settings  # noqa: E402
-from app.rag.chunking import split_markdown  # noqa: E402
-from app.rag.parent_store import replace_parents  # noqa: E402
 from app.rag.pipeline import RAW_PDF_DIR, KnowledgePipeline  # noqa: E402
 from app.rag.vector_store import close_vector_store, get_vector_store  # noqa: E402
 
 _BACKEND = Path(__file__).resolve().parents[1]
 _MANIFEST = _BACKEND / "data" / "source_manifest.json"
-EMBED_BATCH = 64  # 一次 1000 段会把 Ollama 的 runner 顶爆
 
 
 def load_manifest() -> dict[str, dict[str, Any]]:
@@ -37,7 +35,7 @@ def load_manifest() -> dict[str, dict[str, Any]]:
     return {item["id"]: item for item in documents}
 
 
-def check_markdown(path: Path, meta: dict[str, Any]) -> str:
+def check_markdown(path: Path, meta: dict[str, Any]) -> None:
     """入库门禁：非现行版本、空文件、没有标题结构的 Markdown 一律不进向量库。"""
     status = meta.get("status") or "current"
     if not status.startswith("current"):
@@ -47,12 +45,10 @@ def check_markdown(path: Path, meta: dict[str, Any]) -> str:
     markdown = path.read_text(encoding="utf-8")
     if not any(line.startswith("#") for line in markdown.splitlines()):
         raise ValueError(f"Markdown 没有标题，切不出章节：{path.name}")
-    return markdown
 
 
 def ingest(markdown_paths: list[Path], manifest: dict[str, dict[str, Any]], collection: str) -> None:
-    store = get_vector_store(collection)
-    collection_ready = store.client.has_collection(collection)
+    pipeline = KnowledgePipeline(get_vector_store(collection), collection=collection)
     total_parents = total_children = 0
     skipped: list[str] = []
 
@@ -61,61 +57,22 @@ def ingest(markdown_paths: list[Path], manifest: dict[str, dict[str, Any]], coll
             source = path.stem
             meta = manifest.get(source, {})
             try:
-                markdown = check_markdown(path, meta)
+                check_markdown(path, meta)
+                extra = {
+                    "source_url": meta.get("notice_url") or meta.get("attachment_url") or meta.get("official_url") or "",
+                    "document_status": meta.get("status") or "current",
+                    "published_at": meta.get("published_at") or "",
+                    "effective_at": meta.get("effective_at") or "",
+                }
+                n_parents, n_children = pipeline.ingest(path, extra)
             except ValueError as exc:
                 skipped.append(str(exc))
                 continue
-
-            extra = {
-                "source_url": meta.get("notice_url") or meta.get("attachment_url") or meta.get("official_url") or "",
-                "document_status": meta.get("status") or "current",
-                "published_at": meta.get("published_at") or "",
-                "effective_at": meta.get("effective_at") or "",
-            }
-            parents, children = split_markdown(source, markdown, source_url=extra["source_url"])
-            if not children:
-                skipped.append(f"切不出子块：{path.name}")
-                continue
-
-            old_ids: list[str] = []
-            if collection_ready:
-                old_ids = [
-                    row["pk"]
-                    for row in store.client.query(collection, filter=f'source == "{source}"', output_fields=["pk"])
-                ]
-
-            # 先父块后子块：子块写失败时父块已被覆盖，重跑一次即幂等修复
-            replace_parents(source, parents)
-            new_ids = [child.id for child in children]
-            try:
-                store.add_texts(
-                    texts=[child.text for child in children],
-                    metadatas=[
-                        {
-                            "source": child.source,
-                            "section": child.section,
-                            "parent_id": child.parent_id,
-                            "block_type": child.block_type,
-                            **extra,
-                        }
-                        for child in children
-                    ],
-                    ids=new_ids,
-                    batch_size=EMBED_BATCH,
-                )
-            except Exception:
-                store.client.delete(collection, ids=new_ids)
-                raise
-            collection_ready = True
-
-            kept = set(new_ids)
-            obsolete = [pk for pk in old_ids if pk not in kept]
-            for start in range(0, len(obsolete), 100):
-                store.client.delete(collection, ids=obsolete[start : start + 100])
-            total_parents += len(parents)
-            total_children += len(children)
-            print(f"{source}: 父块 {len(parents)}，子块 {len(children)}（清理旧子块 {len(obsolete)}）")
+            total_parents += n_parents
+            total_children += n_children
+            print(f"{source}: 父块 {n_parents}，子块 {n_children}")
     finally:
+        pipeline.close()
         close_vector_store()
 
     if skipped:

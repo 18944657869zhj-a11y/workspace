@@ -8,10 +8,61 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import httpx
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 
 from app.core.config import get_settings
+
+
+def _http_timeout() -> httpx.Timeout:
+    settings = get_settings()
+    return httpx.Timeout(
+        connect=settings.llm_http_connect_timeout_sec,
+        read=settings.llm_http_read_timeout_sec,
+        write=30.0,
+        pool=settings.llm_http_pool_timeout_sec,
+    )
+
+
+def _http_limits() -> httpx.Limits:
+    settings = get_settings()
+    return httpx.Limits(
+        max_connections=settings.llm_http_max_connections,
+        max_keepalive_connections=settings.llm_http_max_keepalive_connections,
+    )
+
+
+@lru_cache
+def get_http_client() -> httpx.Client:
+    return httpx.Client(limits=_http_limits(), timeout=_http_timeout())
+
+
+@lru_cache
+def get_async_http_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(limits=_http_limits(), timeout=_http_timeout())
+
+
+async def close_http_clients() -> None:
+    """关闭单例客户端并清 cache，避免旧事件循环上的 AsyncClient 泄漏到后续请求/测试。"""
+    if get_http_client.cache_info().currsize:
+        get_http_client().close()
+    get_http_client.cache_clear()
+    if get_async_http_client.cache_info().currsize:
+        await get_async_http_client().aclose()
+    get_async_http_client.cache_clear()
+    get_chat_model.cache_clear()
+    get_vision_model.cache_clear()
+
+
+def reset_http_clients() -> None:
+    """测试复位：丢掉旧 client/model 单例，下次按当前配置重建。"""
+    if get_http_client.cache_info().currsize:
+        get_http_client().close()
+    get_http_client.cache_clear()
+    get_async_http_client.cache_clear()
+    get_chat_model.cache_clear()
+    get_vision_model.cache_clear()
 
 
 def _build(model: str) -> ChatOpenAI:
@@ -30,6 +81,8 @@ def _build(model: str) -> ChatOpenAI:
         timeout=90,
         max_retries=1,
         extra_body={"enable_thinking": False},
+        http_client=get_http_client(),
+        http_async_client=get_async_http_client(),
     )
 
 

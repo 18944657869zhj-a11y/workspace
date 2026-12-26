@@ -28,7 +28,12 @@ class Settings(BaseSettings):
     app_debug: bool = False
     log_level: str = "INFO"
     # 跨域白名单：部署时改成真实前端域名
-    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    cors_origins: list[str] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost",
+        "http://127.0.0.1",
+    ]
 
     # 数据库（MySQL）；真实密码写在 .env 的 DATABASE_URL 里，不要提交
     database_url: str = "mysql+pymysql://root:@127.0.0.1:3306/shanshijia?charset=utf8mb4"
@@ -75,6 +80,42 @@ class Settings(BaseSettings):
     # 缓存与限流（Redis；留空或不可达时自动降级为进程内 TTL 缓存）
     redis_url: str = ""
     rate_limit_llm_per_min: int = 20
+
+    # 全站 Agent 并发闸门（Semaphore）；与 Redis 每用户频率限流独立
+    agent_max_concurrency: int = 20
+    agent_acquire_timeout_sec: float = 3.0
+
+    # 大模型 HTTP 连接池（httpx 单例注入 ChatOpenAI；读取超时覆盖 90s 级流式/多模态任务）
+    llm_http_max_connections: int = 100
+    llm_http_max_keepalive_connections: int = 20
+    llm_http_connect_timeout_sec: float = 5.0
+    llm_http_read_timeout_sec: float = 90.0
+    llm_http_pool_timeout_sec: float = 10.0
+
+    # SQLAlchemy 同步连接池参数（不迁移 AsyncEngine）
+    db_pool_size: int = 20
+    db_max_overflow: int = 10
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
+
+    # RabbitMQ 任务队列（aio-pika；rabbitmq_url 为空或不可达时自动降级本地执行）
+    rabbitmq_url: str = ""
+    mq_enabled: bool = True
+    mq_exchange_name: str = "ssj.tasks"
+    mq_retry_max: int = 3
+    mq_retry_delay_ms: int = 5000
+    mq_worker_prefetch: int = 4
+    mq_worker_concurrency: int = 4
+
+    # Outbox 本地消息表与 relay 巡检/重试/清理参数
+    outbox_poll_interval_sec: float = 1.0
+    outbox_batch_size: int = 20
+    outbox_max_attempts: int = 10
+    outbox_retry_base_sec: float = 5.0
+    outbox_retention_days: int = 7
+    outbox_lease_sec: int = 120
+    outbox_ack_timeout_sec: int = 600
+    outbox_failed_retention_days: int = 30
 
     # 上传与 RAG 安全阈值
     max_upload_bytes: int = 5 * 1024 * 1024

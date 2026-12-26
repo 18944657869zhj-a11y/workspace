@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import {
-  store, CAT_TARGET, MEAL_LABEL, MEAL_TIME, MEAL_ICON, NUTRIENT_ROWS, openOverlay, applyPlan,
+  store, MEAL_LABEL, MEAL_TIME, MEAL_ICON, NUTRIENT_ROWS, openOverlay, applyPlan,
 } from '../../store'
 
 const today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
@@ -12,46 +12,34 @@ const openFeature = (key) => openOverlay(FEATURE_MAP[key] || key, 'main')
 const s = computed(() => store.summary)
 const actual = computed(() => s.value.actual || {})
 const achievement = computed(() => s.value.achievement || {})
-const variety = computed(() => s.value.ingredient_variety || { current: 0, target: 12 })
-
-const balancePct = computed(() => (s.value.balance_score ?? 0) * 10 + '%')
-const happyPct = computed(() => (s.value.happiness_index ?? 0) * 10 + '%')
-
-const catCount = computed(() => {
-  const c = { 谷薯: 0, 蔬果: 0, 肉蛋: 0, 其他: 0 }
-  store.meals.forEach((m) =>
-    (m.items || []).forEach((it) => { if (c[it.category] !== undefined) c[it.category] += 1 })
-  )
-  return c
-})
-const goalRows = [
-  { cat: '谷薯', name: '🌾 谷薯', color: 'var(--g-staple)' },
-  { cat: '蔬果', name: '🥬 蔬果', color: 'var(--g-vege)' },
-  { cat: '肉蛋', name: '🥩 肉蛋', color: 'var(--g-meat)' },
-  { cat: '其他', name: '🥛 其他', color: 'var(--g-other)' },
-]
-const catPct = (cat) => {
-  const target = CAT_TARGET[cat] || 1
-  return Math.min(100, Math.round((catCount.value[cat] / target) * 100))
-}
-// 四层圆环：外→内对应谷薯 / 蔬果 / 肉蛋 / 其他
-const RING_R = [52, 42, 32, 22]
-const rings = computed(() =>
-  goalRows.map((r, i) => {
-    const radius = RING_R[i]
-    const circ = 2 * Math.PI * radius
-    return { ...r, radius, circ, dash: `${(catPct(r.cat) / 100) * circ} ${circ}` }
-  })
-)
 // 营养明细：指标口径与档案页、周记共用 NUTRIENT_ROWS
 const nRows = computed(() =>
   NUTRIENT_ROWS.map(({ key, label, unit }) => {
     const got = actual.value[key] || 0
     const need = s.value.target?.[key] || 0
     const pct = Math.min(100, achievement.value[key] || 0)
-    return { key, label, got: `${got}${unit}`, need: need ? `${need}${unit}` : '', pct }
+    return { key, label, unit, got, need, pct }
   })
 )
+const NUTRIENT_COLOR = {
+  protein_g: 'var(--c-protein)',
+  fat_g: 'var(--c-fat)',
+  carbs_g: 'var(--c-carbs)',
+  fiber_g: 'var(--c-fiber)',
+}
+// 四层圆环：外→内对应蛋白质 / 脂肪 / 碳水 / 膳食纤维；热量只走中间数字
+const RING_R = [66, 55, 44, 33]
+const rings = computed(() =>
+  nRows.value.filter((n) => n.key !== 'calories').map((n, i) => {
+    const radius = RING_R[i]
+    const circ = 2 * Math.PI * radius
+    return { ...n, radius, circ, color: NUTRIENT_COLOR[n.key], dash: `${(n.pct / 100) * circ} ${circ}` }
+  })
+)
+const kcalGot = computed(() => Math.round(actual.value.calories || 0))
+const kcalNeed = computed(() => Math.round(s.value.target?.calories || 0))
+const focusKey = ref('')
+const toggleFocus = (key) => { focusKey.value = focusKey.value === key ? '' : key }
 
 // 三餐 · 日记：真实记录优先（吃了什么以用户记录为准），没有记录才回落到方案里的食材
 const mealCards = computed(() =>
@@ -113,53 +101,54 @@ const clearMeal = () => {
   </div>
 
   <div class="body">
-    <!-- 指标卡 -->
-    <section class="indices">
-      <div class="index-card balance">
-        <div class="index-label">均衡指数</div>
-        <div class="index-value"><b>{{ s.balance_score ?? 0 }}</b>/10</div>
-        <div class="progress"><span :style="{ width: balancePct }"></span></div>
-      </div>
-      <div class="index-card happy">
-        <div class="index-label">快乐指数</div>
-        <div class="index-value"><b>{{ s.happiness_index ?? 0 }}</b>/10</div>
-        <div class="progress"><span :style="{ width: happyPct }"></span></div>
-      </div>
-    </section>
-
-    <!-- 每日小目标：12 种食材 -->
+    <!-- 今日营养目标 -->
     <section class="card goal-card">
-      <div class="card-title">每日小目标：12种食材</div>
       <div class="goal-layout">
-        <div class="rings">
-          <svg viewBox="0 0 120 120" aria-hidden="true">
-            <circle v-for="r in rings" :key="r.cat + '-bg'" cx="60" cy="60" :r="r.radius" class="ring-bg" />
+        <div class="rings" :class="{ dim: focusKey && focusKey !== 'calories' }">
+          <svg viewBox="0 0 148 148" aria-hidden="true">
             <circle
               v-for="r in rings"
-              :key="r.cat"
-              cx="60"
-              cy="60"
+              :key="r.key + '-bg'"
+              cx="74"
+              cy="74"
+              :r="r.radius"
+              class="ring-bg"
+              :stroke="r.color"
+            />
+            <circle
+              v-for="r in rings"
+              v-show="r.pct > 0"
+              :key="r.key"
+              cx="74"
+              cy="74"
               :r="r.radius"
               class="ring-fg"
+              :class="{ on: !focusKey || focusKey === r.key }"
               :stroke="r.color"
               :stroke-dasharray="r.dash"
             />
           </svg>
-          <span>{{ variety.current }}/{{ variety.target }}</span>
+          <span :class="{ on: !focusKey || focusKey === 'calories' }">
+            <b>{{ kcalGot }}</b>
+            <i>/{{ kcalNeed }}</i>
+            <em>kcal</em>
+          </span>
         </div>
-        <div class="goal-list">
-          <div class="goal-row" v-for="r in goalRows" :key="r.cat">
-            <span class="g-name">{{ r.name }}</span>
-            <span class="g-bar"><i :style="{ width: catPct(r.cat) + '%', background: r.color }"></i></span>
-            <span class="g-count" :style="{ color: r.color }">{{ Math.min(catCount[r.cat], CAT_TARGET[r.cat]) }}/{{ CAT_TARGET[r.cat] }}</span>
-          </div>
-        </div>
-      </div>
-      <div class="n-bars">
-        <div class="n-bar" v-for="n in nRows" :key="n.key" :data-n="n.key">
-          <div class="n-bar-top"><span>{{ n.label }}</span><em>{{ n.pct }}%</em></div>
-          <div class="n-bar-val"><b>{{ n.got }}</b><i v-if="n.need">/ {{ n.need }}</i></div>
-          <div class="n-bar-track"><i :style="{ width: n.pct + '%' }"></i></div>
+        <div class="n-bars">
+          <button
+            type="button"
+            class="n-bar"
+            v-for="n in nRows"
+            :key="n.key"
+            :data-n="n.key"
+            :class="{ on: focusKey === n.key }"
+            @click="toggleFocus(n.key)"
+          >
+            <i class="n-dot"></i>
+            <span class="n-name">{{ n.label }}</span>
+            <span class="n-num">{{ n.got }}<em>/{{ n.need }}{{ n.unit }}</em></span>
+            <span class="n-bar-track"><i :style="{ width: n.pct + '%' }"></i></span>
+          </button>
         </div>
       </div>
     </section>

@@ -4,16 +4,22 @@ import { store, closeOverlay, MEAL_LABEL } from '../../store'
 import {
   analyzeManual,
   createAssistantSession,
+  adoptMemory,
+  createMemory,
   deleteAssistantSession,
+  deleteMemory,
+  observeMemory,
   listAssistantSessions,
   loadAssistantHistory,
   loadAssistantPending,
   loadFridge,
   loadHome,
   loadLatestPlan,
+  loadMemories,
   loadProfile,
   resumeAssistant,
   streamAssistant,
+  updateMemory,
 } from '../../api'
 import { DEFAULT_CATEGORY, FRIDGE_CATEGORIES, LEFTOVER_CATEGORY, normalizeCategory } from '../../fridge-utils'
 import { recordUsage } from '../../usage'
@@ -34,6 +40,7 @@ const ACTION_LABEL = {
   save_meal_plan: '保存膳食方案',
   apply_replace_plan_item: '替换方案中的一餐',
   save_weekly_report: '保存营养周报',
+  manage_memory: '确认记住这条信息',
 }
 const PROFILE_FIELDS = [
   { key: 'nickname', label: '昵称' },
@@ -86,6 +93,20 @@ const sessionId = ref('')
 const pendingHitl = ref(null)
 const hitlDrafts = ref([])
 const historyOpen = ref(false)
+const memoryOpen = ref(false)
+const memoryCenter = ref({ safety: [], taste: [], candidates: [], body: {}, candidate_count: 0 })
+const memContent = ref('')
+const memSaving = ref(false)
+const editingId = ref(null)
+const pendingMemoryConfirm = ref(null)
+const GOAL_LABEL = {
+  balanced: '均衡饮食',
+  fat_loss: '科学减脂',
+  sugar_control: '控糖稳糖',
+  three_highs: '三高管理',
+  pregnancy: '备孕/孕期营养',
+}
+const ACTIVITY_LABEL = { sedentary: '久坐少动', light: '轻度', moderate: '中度', active: '高强度' }
 
 const sidKey = () => `ssj_asst_sid_${store.user?.id || 'anon'}`
 const waitingConfirm = computed(() => !!pendingHitl.value)
@@ -214,6 +235,7 @@ const restorePending = async (id) => {
 
 const openSession = async (id) => {
   historyOpen.value = false
+  memoryOpen.value = false
   sessionId.value = id
   localStorage.setItem(sidKey(), id)
   const data = await loadAssistantHistory(id)
@@ -231,6 +253,153 @@ const startNew = async () => {
   messages.value = [WELCOME]
   setPending(null)
   historyOpen.value = false
+  memoryOpen.value = false
+}
+
+const applyMemoryCenter = (data) => {
+  memoryCenter.value = {
+    safety: data?.safety || [],
+    taste: data?.taste || [],
+    candidates: data?.candidates || [],
+    body: data?.body || {},
+    candidate_count: data?.candidate_count || 0,
+  }
+}
+
+const loadMemoryList = async () => {
+  const res = await loadMemories()
+  if (res?.code === 0 && res.data) applyMemoryCenter(res.data)
+  else if (res && !res.offline && res.code !== 0) applyMemoryCenter({})
+}
+
+const resetMemoryForm = () => {
+  editingId.value = null
+  memContent.value = ''
+  pendingMemoryConfirm.value = null
+}
+
+const formatMemoryTime = (value) => {
+  if (!value) return ''
+  return String(value).replace('T', ' ').slice(0, 16)
+}
+
+const toggleHistory = () => {
+  historyOpen.value = !historyOpen.value
+  if (historyOpen.value) memoryOpen.value = false
+}
+
+const toggleMemory = async () => {
+  if (!store.token) {
+    store.overlays.auth = true
+    return toast('请先登录')
+  }
+  memoryOpen.value = !memoryOpen.value
+  if (memoryOpen.value) {
+    historyOpen.value = false
+    await loadMemoryList()
+  }
+}
+
+const closeDrawers = () => {
+  historyOpen.value = false
+  memoryOpen.value = false
+}
+
+const onSaveMemory = async (confirmed = false) => {
+  const content = memContent.value.trim()
+  if (!content) {
+    toast('请填写要记住的内容')
+    return
+  }
+  memSaving.value = true
+  const res = editingId.value
+    ? await updateMemory(editingId.value, { content })
+    : await createMemory({ content, confirmed })
+  memSaving.value = false
+  if (res?.code === 0 && res.data?.needs_confirm) {
+    pendingMemoryConfirm.value = res.data.pending
+    return
+  }
+  if (res?.code === 0) {
+    toast(editingId.value ? '已更新，当前对话下一轮生效' : '已记住，当前对话下一轮生效')
+    if (res.data) applyMemoryCenter(res.data)
+    else await loadMemoryList()
+    resetMemoryForm()
+  } else {
+    toast(res?.message || '保存记忆失败')
+  }
+}
+
+const confirmPendingMemory = async () => {
+  if (!pendingMemoryConfirm.value) return
+  memContent.value = pendingMemoryConfirm.value.content || memContent.value
+  pendingMemoryConfirm.value = null
+  await onSaveMemory(true)
+}
+
+const onEditMemory = (entry) => {
+  if (entry.readonly || String(entry.id).startsWith('profile-')) {
+    store.overlays.profileEdit = true
+    return
+  }
+  editingId.value = entry.id
+  memContent.value = entry.content || ''
+}
+
+const onDeleteMemory = async (entry) => {
+  if (entry.readonly || String(entry.id).startsWith('profile-')) {
+    store.overlays.profileEdit = true
+    return
+  }
+  if (!window.confirm(`确定删除这条记忆吗？\n${entry.content}`)) return
+  const res = await deleteMemory(entry.id)
+  if (res?.code === 0) {
+    toast('已删除，当前对话下一轮生效')
+    if (res.data) applyMemoryCenter(res.data)
+    else await loadMemoryList()
+    if (editingId.value === entry.id) resetMemoryForm()
+  } else {
+    toast(res?.message || '删除记忆失败')
+  }
+}
+
+const onAdoptCandidate = async (entry) => {
+  const res = await adoptMemory(entry.id)
+  if (res?.code === 0) {
+    toast('已采用，今后推荐会参考这条')
+    applyMemoryCenter(res.data)
+  } else toast(res?.message || '采用失败')
+}
+
+const onObserveCandidate = async (entry) => {
+  const res = await observeMemory(entry.id)
+  if (res?.code === 0) toast('会继续观察，暂不当成事实')
+  else toast(res?.message || '操作失败')
+}
+
+const onDiscardCandidate = async (entry) => {
+  const res = await deleteMemory(entry.id)
+  if (res?.code === 0) {
+    toast('已放弃这条推断')
+    applyMemoryCenter(res.data)
+  } else toast(res?.message || '放弃失败')
+}
+
+const undoMemoryNotice = async (notice) => {
+  if (!notice?.id) return
+  const res = await deleteMemory(notice.id)
+  if (res?.code === 0) {
+    notice.undone = true
+    toast('已撤销这条记忆')
+  } else toast(res?.message || '撤销失败')
+}
+
+const editMemoryNotice = async (notice) => {
+  memoryOpen.value = true
+  await loadMemoryList()
+  const entry = [...(memoryCenter.value.safety || []), ...(memoryCenter.value.taste || [])].find((item) => item.id === notice.id)
+  if (entry) onEditMemory(entry)
+  else store.overlays.profileEdit = true
 }
 
 const removeSession = async (id) => {
@@ -255,13 +424,17 @@ const boot = async () => {
     messages.value = [WELCOME]
     setPending(null)
   }
+  if (store.token) {
+    await loadMemoryList()
+    if (memoryCenter.value.candidate_count) toast(`有 ${memoryCenter.value.candidate_count} 条待确认的模式，可在记忆中心处理`)
+  }
 }
 
 watch(
   () => store.overlays.assistant,
   (open) => {
     if (!open) {
-      historyOpen.value = false
+      closeDrawers()
       return
     }
     boot()
@@ -292,6 +465,7 @@ const applyStreamEvent = (pending, ev) => {
     pending.text = data.answer || pending.text || '没得到有效回答'
     pending.sources = data.sources || []
     pending.intent = data.intent
+    pending.memoryNotices = data.memory_notices || []
     if (!pending.recorded && pending.question && pending.text) {
       pending.recorded = true
       recordUsage('assistant', {
@@ -477,17 +651,22 @@ const mealTitle = (meal) => {
   <div class="overlay feature asst-overlay" :class="{ open: store.overlays.assistant }">
     <div class="feature-panel asst-panel">
       <div class="asst-top">
-        <button type="button" class="asst-history-btn" title="对话历史" aria-label="对话历史" @click="historyOpen = !historyOpen">
+        <button type="button" class="asst-history-btn" title="对话历史" aria-label="对话历史" @click="toggleHistory">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
             <path fill="currentColor" d="M5 4h11a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H10l-4.2 3.2A1 1 0 0 1 4 18.4V7a3 3 0 0 1 1-2.24V4zm2 4v2h8V8H7zm0 4v2h5v-2H7z"/>
           </svg>
         </button>
+        <button type="button" class="asst-new-btn" title="新建会话" aria-label="新建会话" :disabled="loading" @click="startNew">＋</button>
         <div class="f-title">健康 AI 助手</div>
-        <button type="button" class="asst-new-btn" title="新对话" aria-label="新对话" :disabled="loading" @click="startNew">＋</button>
+        <button type="button" class="asst-mem-btn" title="记忆中心" aria-label="记忆中心" @click="toggleMemory">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M12 3a7 7 0 0 0-7 7c0 2.4 1.2 4.2 2.4 5.6.5.6.8 1.3.8 2.1V19a1 1 0 0 0 1 1h5.6a1 1 0 0 0 1-1v-1.3c0-.8.3-1.5.8-2.1C17.8 14.2 19 12.4 19 10a7 7 0 0 0-7-7zm-2.2 16h4.4v.6H9.8V19z"/>
+          </svg>
+        </button>
         <button type="button" class="asst-close" title="关闭" @click="closeOverlay('assistant')">×</button>
       </div>
 
-      <div class="asst-history-mask" :class="{ open: historyOpen }" @click="historyOpen = false"></div>
+      <div class="asst-history-mask" :class="{ open: historyOpen || memoryOpen }" @click="closeDrawers"></div>
       <aside class="asst-history" :class="{ open: historyOpen }" :aria-hidden="!historyOpen" :inert="!historyOpen">
         <div class="asst-history-title">对话历史</div>
         <button
@@ -504,6 +683,83 @@ const mealTitle = (meal) => {
         </button>
       </aside>
 
+      <aside class="asst-memory" :class="{ open: memoryOpen }" :aria-hidden="!memoryOpen" :inert="!memoryOpen">
+        <div class="asst-history-title">记忆中心</div>
+        <p class="asst-mem-note">系统记住的内容都在这里。你可以随时修改或删除，修改会在当前对话下一轮生效。</p>
+
+        <section class="mc-section">
+          <div class="mc-sec-head"><span class="mc-dot safety"></span><b>安全与禁忌</b><small>推荐前优先过滤</small></div>
+          <p class="pf-empty" v-if="!memoryCenter.safety?.length">暂无安全与禁忌。</p>
+          <article v-for="m in memoryCenter.safety" :key="m.id" class="mc-card safety">
+            <div class="mc-name">{{ m.content }} <span class="mc-badge">{{ m.status_label || '已确认' }}</span></div>
+            <div class="mc-meta">{{ m.tone === 'taste_avoid' ? '口味忌口' : '安全硬约束' }} · {{ m.source_label || '你明确告诉我的' }}<span v-if="m.updated_at"> · {{ formatMemoryTime(m.updated_at) }}</span></div>
+            <div class="pf-mem-ops">
+              <button class="pf-mini-btn" @click="onEditMemory(m)">编辑</button>
+              <button class="pf-mini-btn danger" @click="onDeleteMemory(m)">删除</button>
+            </div>
+          </article>
+        </section>
+
+        <section class="mc-section">
+          <div class="mc-sec-head"><span class="mc-dot body"></span><b>身体与目标</b><small>来自健康档案</small></div>
+          <div class="mc-grid">
+            <button type="button" class="mc-metric" @click="store.overlays.profileEdit = true"><span>身高</span><b>{{ memoryCenter.body?.height_cm || '—' }} cm</b><small>你填写的</small></button>
+            <button type="button" class="mc-metric" @click="store.overlays.profileEdit = true"><span>体重</span><b>{{ memoryCenter.body?.weight_kg || '—' }} kg</b><small>{{ formatMemoryTime(memoryCenter.body?.updated_at) || '当前档案' }}</small></button>
+            <button type="button" class="mc-metric" @click="store.overlays.profileEdit = true"><span>活动量</span><b>{{ ACTIVITY_LABEL[memoryCenter.body?.activity_level] || memoryCenter.body?.activity_level || '—' }}</b><small>用于估算能量需求</small></button>
+            <button type="button" class="mc-metric" @click="store.overlays.profileEdit = true"><span>饮食目标</span><b>{{ GOAL_LABEL[memoryCenter.body?.goal] || memoryCenter.body?.goal || '—' }}</b><small>当前目标</small></button>
+          </div>
+        </section>
+
+        <section class="mc-section">
+          <div class="mc-sec-head"><span class="mc-dot taste"></span><b>口味与习惯</b><small>让推荐更合口味</small></div>
+          <p class="pf-empty" v-if="!memoryCenter.taste?.length">还没有口味与习惯。可以直接在下方添加。</p>
+          <article v-for="m in memoryCenter.taste" :key="m.id" class="mc-card">
+            <div class="mc-name">{{ m.content }} <span class="mc-badge">{{ m.status_label || '已确认' }}</span></div>
+            <div class="mc-meta">{{ m.source_label || '你明确告诉我的' }}<span v-if="m.updated_at"> · {{ formatMemoryTime(m.updated_at) }}</span></div>
+            <div class="pf-mem-ops">
+              <button class="pf-mini-btn" @click="onEditMemory(m)">编辑</button>
+              <button class="pf-mini-btn danger" @click="onDeleteMemory(m)">删除</button>
+            </div>
+          </article>
+        </section>
+
+        <section class="mc-section">
+          <div class="mc-sec-head"><span class="mc-dot ai"></span><b>AI 发现的模式</b><small>确认后才会长期记住</small></div>
+          <p class="pf-empty" v-if="!memoryCenter.candidates?.length">暂无待确认的模式。</p>
+          <article v-for="m in memoryCenter.candidates" :key="m.id" class="mc-card candidate">
+            <div class="mc-name">{{ m.content }} <span class="mc-badge pending">待确认</span></div>
+            <div class="mc-meta">{{ m.source_label || '根据记录推断' }} · 这不是健康诊断</div>
+            <div class="mc-decisions">
+              <button type="button" class="adopt" @click="onAdoptCandidate(m)">采用</button>
+              <button type="button" @click="onObserveCandidate(m)">继续观察</button>
+              <button type="button" @click="onDiscardCandidate(m)">放弃</button>
+            </div>
+          </article>
+        </section>
+
+        <div class="pf-mem-form">
+          <label class="pf-field">
+            <span>{{ editingId ? '编辑这条记忆' : '添加一条记忆' }}</span>
+            <input class="pf-input" v-model="memContent" maxlength="80" placeholder="例如：我喜欢清淡，不吃香菜">
+          </label>
+          <p class="asst-mem-note">直接用一句话告诉我即可，系统会自动分类。涉及过敏或健康限制时，我会再向你确认。</p>
+          <div v-if="pendingMemoryConfirm" class="mc-card candidate">
+            <div class="mc-name">{{ pendingMemoryConfirm.content }}</div>
+            <div class="mc-meta">{{ pendingMemoryConfirm.message }}</div>
+            <div class="mc-decisions">
+              <button type="button" class="adopt" @click="confirmPendingMemory">确认记住</button>
+              <button type="button" @click="pendingMemoryConfirm = null">取消</button>
+            </div>
+          </div>
+          <div class="pf-mem-actions">
+            <button class="btn btn-primary half pf-mem-save" :disabled="memSaving" @click="onSaveMemory()">
+              {{ memSaving ? '保存中...' : editingId ? '更新' : '添加' }}
+            </button>
+            <button v-if="editingId" class="btn btn-dark half pf-mem-save" @click="resetMemoryForm">取消编辑</button>
+          </div>
+        </div>
+      </aside>
+
       <div class="f-body asst-body">
         <div class="asst-list" ref="scroller">
           <div class="asst-msg" :class="m.role" v-for="(m, i) in messages" :key="i" v-show="m.role === 'user' || m.loading || m.text || m.sources?.length">
@@ -517,6 +773,11 @@ const mealTitle = (meal) => {
                   <div v-for="(s, si) in m.sources" :key="si" class="asst-source">
                     [{{ s.ref || si + 1 }}] {{ s.source }} · {{ s.section }}
                   </div>
+                </div>
+                <div v-for="(notice, ni) in m.memoryNotices || []" :key="ni" class="asst-mem-notice" v-show="!notice.undone">
+                  <span>{{ notice.text }}</span>
+                  <button v-if="notice.undo" type="button" @click="undoMemoryNotice(notice)">撤销</button>
+                  <button type="button" @click="editMemoryNotice(notice)">编辑</button>
                 </div>
               </template>
             </div>
@@ -636,6 +897,10 @@ const mealTitle = (meal) => {
 
               <template v-else-if="req.name === 'save_weekly_report'">
                 <p>将生成并保存近 7 天营养周报。</p>
+              </template>
+
+              <template v-else-if="req.name === 'manage_memory'">
+                <p>将记住：{{ req.args?.content || '这条信息' }}</p>
               </template>
             </div>
             <div class="asst-hitl-actions">

@@ -11,7 +11,7 @@ from typing import Any, Sequence
 
 from langchain_core.tools import BaseTool
 
-from app.agents.kernel.graph import GRAPH_CACHE, build_graph, turn_decision, turn_intent
+from app.agents.kernel.graph import GRAPH_CACHE, build_graph, turn_decision
 from app.llm.chat import get_chat_model
 
 # 与 kernel.graph 共用同一缓存字典；测试通过该名字清理缓存。
@@ -27,6 +27,5 @@ __all__ = [
     "build_assistant_graph",
     "get_chat_model",
     "turn_decision",
-    "turn_intent",
     "_GRAPH_CACHE",
 ]

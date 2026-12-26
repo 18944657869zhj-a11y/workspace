@@ -90,46 +90,48 @@ body {
   margin: -16px -16px 12px; padding: 12px 16px; border-radius: 16px 16px 0 0;
 }
 
-/* 12 种食材 */
-.goal-layout { display: grid; grid-template-columns: 120px 1fr; gap: 12px; align-items: center; }
-.rings { position: relative; width: 120px; height: 120px; }
-.rings svg { width: 120px; height: 120px; transform: rotate(-90deg); }
+/* 今日营养：左环右表，跟首页品牌绿、营养色板走 */
+.goal-card { padding: 18px 16px 16px; }
+.goal-layout { display: grid; grid-template-columns: 148px 1fr; gap: 16px; align-items: center; }
+.rings { position: relative; width: 148px; height: 148px; }
+.rings svg { width: 148px; height: 148px; transform: rotate(-90deg); }
 .rings span {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  font-size: 14px; font-weight: 700; color: var(--brand-dark);
+  position: absolute; inset: 44px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; color: var(--text); line-height: 1; transition: opacity .2s;
 }
-.ring-bg, .ring-fg { fill: none; stroke-width: 7; }
-.ring-bg { stroke: #eee; }
-.ring-fg { stroke-linecap: round; transition: stroke-dasharray .5s; }
-.goal-list { display: flex; flex-direction: column; gap: 8px; }
-.goal-row {
-  display: grid; grid-template-columns: 58px 1fr 32px; align-items: center; gap: 8px;
-  background: #f7f8f2; border-radius: 10px; padding: 7px 10px; font-size: 13px;
+.rings span b { font-size: 26px; font-weight: 800; letter-spacing: -0.04em; }
+.rings span i { margin-top: 3px; font-style: normal; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.rings span em { margin-top: 4px; font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .08em; color: var(--c-calories); }
+.rings.dim .ring-fg:not(.on), .rings.dim .ring-bg, .rings.dim span:not(.on) { opacity: .22; }
+.rings.dim .ring-fg.on { opacity: 1; }
+.ring-bg, .ring-fg { fill: none; stroke-width: 8; }
+.ring-bg { opacity: .28; }
+.ring-fg { stroke-linecap: round; transition: stroke-dasharray .5s, opacity .2s; }
+.n-bars { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.n-bar {
+  display: grid; grid-template-columns: 8px 1fr auto; grid-template-rows: auto 5px;
+  align-items: center; column-gap: 8px; row-gap: 5px;
+  width: 100%; margin: 0; padding: 7px 4px 8px; border: 0; border-radius: 10px;
+  background: transparent; text-align: left; cursor: pointer; font: inherit; color: inherit;
 }
-.g-bar { height: 6px; background: #e6e8de; border-radius: 3px; overflow: hidden; }
-.g-bar i { display: block; height: 100%; border-radius: 3px; }
-.g-count { font-weight: 700; text-align: right; }
-.n-bars { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
-.n-bar { background: #f7f8f2; border-radius: 12px; padding: 10px; }
-.n-bar[data-n="calories"] { grid-column: 1 / -1; }
-.n-bar-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; }
-.n-bar-top span { font-weight: 600; }
-.n-bar-top em { font-style: normal; color: var(--text-2); }
-.n-bar-val { display: flex; align-items: baseline; gap: 4px; margin: 4px 0 6px; }
-.n-bar-val b { font-size: 16px; font-weight: 700; }
-.n-bar-val i { font-style: normal; color: var(--text-3); font-size: 12px; }
-.n-bar-track { height: 6px; background: #e6e8de; border-radius: 3px; overflow: hidden; }
-.n-bar-track i { display: block; height: 100%; border-radius: 3px; background: var(--brand-dark); }
-.n-bar[data-n="calories"] .n-bar-track i { background: var(--c-calories); }
-.n-bar[data-n="protein_g"] .n-bar-track i { background: var(--c-protein); }
-.n-bar[data-n="fat_g"] .n-bar-track i { background: var(--c-fat); }
-.n-bar[data-n="carbs_g"] .n-bar-track i { background: var(--c-carbs); }
-.n-bar[data-n="fiber_g"] .n-bar-track i { background: var(--c-fiber); }
-.n-bar[data-n="calories"] .n-bar-top span { color: var(--c-calories); }
-.n-bar[data-n="protein_g"] .n-bar-top span { color: var(--c-protein); }
-.n-bar[data-n="fat_g"] .n-bar-top span { color: var(--c-fat); }
-.n-bar[data-n="carbs_g"] .n-bar-top span { color: var(--c-carbs); }
-.n-bar[data-n="fiber_g"] .n-bar-top span { color: var(--c-fiber); }
+.n-bar:focus-visible { outline: 2px solid var(--brand-dark); outline-offset: 1px; }
+.n-bar.on { background: #f6f8ee; }
+.n-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.n-name { font-size: 13px; font-weight: 600; color: var(--text); }
+.n-num { font-size: 13px; font-weight: 700; color: var(--text); white-space: nowrap; }
+.n-num em { margin-left: 1px; font-style: normal; font-weight: 500; color: var(--text-2); }
+.n-bar-track { grid-column: 2 / -1; height: 5px; background: #eef0e6; border-radius: 99px; overflow: hidden; }
+.n-bar-track i { display: block; height: 100%; border-radius: 99px; background: currentColor; transition: width .4s; }
+.n-bar[data-n="calories"] { color: var(--c-calories); }
+.n-bar[data-n="protein_g"] { color: var(--c-protein); }
+.n-bar[data-n="fat_g"] { color: var(--c-fat); }
+.n-bar[data-n="carbs_g"] { color: var(--c-carbs); }
+.n-bar[data-n="fiber_g"] { color: var(--c-fiber); }
+.n-bar[data-n="calories"] .n-bar-track { background: #ffe4d6; }
+.n-bar[data-n="protein_g"] .n-bar-track { background: #dceafb; }
+.n-bar[data-n="fat_g"] .n-bar-track { background: #f8efd2; }
+.n-bar[data-n="carbs_g"] .n-bar-track { background: #f8ead6; }
+.n-bar[data-n="fiber_g"] .n-bar-track { background: #e1f0de; }
 
 /* 今日建议 */
 .advice-card .card-title { display: flex; align-items: center; justify-content: space-between; }
@@ -598,7 +600,7 @@ body {
 .asst-panel { height: 100%; min-height: 0; position: relative; background: var(--bg); }
 .asst-top { display: flex; align-items: center; gap: 8px; padding: 12px 14px 10px; background: var(--bg); }
 .asst-top .f-title { margin: 0; flex: 1; }
-.asst-history-btn, .asst-new-btn, .asst-close {
+.asst-history-btn, .asst-mem-btn, .asst-new-btn, .asst-close {
   width: 36px; height: 36px; border: none; border-radius: 12px; background: #fff;
   color: var(--brand-deeper); font-size: 18px; cursor: pointer;
   display: flex; align-items: center; justify-content: center;
@@ -619,6 +621,16 @@ body {
 }
 .asst-history.open { transform: none; pointer-events: auto; }
 .asst-history-title { font-size: 16px; font-weight: 800; color: var(--text); padding: 4px 6px 8px; }
+.asst-memory {
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 5;
+  width: min(360px, 92%); display: flex; flex-direction: column; gap: 8px;
+  background: #fff; padding: 16px 12px 20px; overflow-y: auto;
+  box-shadow: -8px 0 24px rgba(0,0,0,.12);
+  transform: translateX(105%); transition: transform .22s ease;
+  pointer-events: none;
+}
+.asst-memory.open { transform: none; pointer-events: auto; }
+.asst-mem-note { font-size: 12px; color: var(--text-2); line-height: 1.7; padding: 0 6px 4px; }
 .asst-body { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; padding: 8px 14px 12px; border-radius: 0; background: var(--bg); }
 .asst-session {
   display: flex; align-items: center; gap: 6px; width: 100%;
@@ -910,6 +922,30 @@ body {
 .pf-mem-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pf-mem-actions { display: flex; gap: 8px; }
 .pf-mem-save { padding: 10px; font-size: 14px; }
+.mc-section { margin-top: 12px; }
+.mc-sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; }
+.mc-sec-head small { margin-left: auto; color: var(--text-2); font-size: 12px; font-weight: 500; }
+.mc-dot { width: 8px; height: 8px; border-radius: 50%; background: #9acd32; }
+.mc-dot.safety { background: #e5484d; }
+.mc-dot.body { background: #4f8ff7; }
+.mc-dot.taste { background: #f2a93b; }
+.mc-dot.ai { background: #9b6dd6; }
+.mc-card { border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; margin-bottom: 8px; background: #fff; }
+.mc-card.safety { border-color: rgba(229,72,77,.35); }
+.mc-card.candidate { border-color: rgba(155,109,214,.45); }
+.mc-name { font-size: 14px; font-weight: 700; line-height: 1.45; }
+.mc-meta { font-size: 12px; color: var(--text-2); margin: 4px 0 8px; line-height: 1.5; }
+.mc-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 7px; border-radius: 999px; background: rgba(154,205,50,.18); color: #5c7c12; }
+.mc-badge.pending { background: rgba(155,109,214,.16); color: #7a4fb3; }
+.mc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mc-metric { border: 1px solid var(--border); background: #fff; border-radius: 14px; padding: 10px; text-align: left; cursor: pointer; }
+.mc-metric span, .mc-metric small { display: block; font-size: 12px; color: var(--text-2); }
+.mc-metric b { display: block; margin: 4px 0; font-size: 15px; }
+.mc-decisions { display: flex; gap: 6px; }
+.mc-decisions button { flex: 1; border-radius: 999px; padding: 7px 4px; font-size: 12px; border: 1px solid var(--border); background: #fff; cursor: pointer; }
+.mc-decisions .adopt { background: #b7e33d; border-color: #b7e33d; color: #243000; font-weight: 700; }
+.asst-mem-notice { display: flex; gap: 8px; align-items: center; margin-top: 8px; padding: 8px 10px; border-radius: 12px; background: #f4f7ea; font-size: 12px; }
+.asst-mem-notice button { border: 0; background: transparent; color: #5c7c12; font-weight: 700; cursor: pointer; }
 
 /* ============ 功能使用记录 ============ */
 .usage-overlay { background: linear-gradient(165deg, #e8ff7a, var(--brand-2)); }

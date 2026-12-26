@@ -12,11 +12,12 @@ from sqlalchemy.pool import StaticPool
 from app.agents.kernel.context import bind_call
 from app.agents.memory import recall as recall_mod
 from app.agents.memory.memory import (
-    load_memory_snapshot,
     memories_text,
     memory_usage_breakdown,
+    select_memories_for_turn,
     validate_memory_candidate,
 )
+from app.modules.assistant.memory_ops import decide_memory_write
 from app.core.config import get_settings
 from app.infra import tables  # noqa: F401
 from app.infra.db import Base
@@ -199,26 +200,31 @@ def test_memory_snapshot_frozen_per_session(monkeypatch) -> None:
             user_id=user.id, target="user", kind="taste", content="喜欢清淡", source_session_id=""
         )
         assert first is not None
-        s1 = svc.create_session(user.id)["session_id"]
-        s2 = svc.create_session(user.id)["session_id"]
-        text1 = svc._memory_snapshot_text(user.id, s1)
-        assert "喜欢清淡" in text1 and "USER PROFILE" in text1
-        # 会话中新增记忆：旧会话快照保持冻结，新会话重新加载
+        text1 = svc._memory_text_for_turn(user.id, "今晚吃什么", "kitchen")
+        assert "喜欢清淡" in text1
+        # 同一会话后续轮次立即读到新写入的忌口，不再冻结首轮快照
         repo.add_memory(user_id=user.id, target="user", kind="avoid", content="不吃香菜")
-        assert svc._memory_snapshot_text(user.id, s1) == text1
-        text2 = svc._memory_snapshot_text(user.id, s2)
+        text2 = svc._memory_text_for_turn(user.id, "今晚吃什么", "kitchen")
         assert "不吃香菜" in text2
-        # 管理接口：列表/新增/编辑/删除
-        data = svc.add_memory_entry(user.id, target="memory", kind="habit", content="习惯早睡")
-        assert any(e["content"] == "习惯早睡" for e in data["entries"])
-        entry = next(e for e in data["entries"] if e["content"] == "习惯早睡")
-        updated = svc.update_memory_entry(user.id, entry["id"], content="习惯每天早睡", kind="habit", target="memory")
-        assert any(e["content"] == "习惯每天早睡" for e in updated["entries"])
+        from app.agents.memory.memory import profile_safety_text
+        from app.modules.assistant.memory_ops import profile_with_live_avoids
+        from app.modules.profile.service import ProfileService
+
+        live = profile_with_live_avoids(db, user.id, ProfileService(db).get_profile(user.id))
+        assert "香菜" in (live.get("avoid_foods") or [])
+        assert "香菜" in profile_safety_text(live)
+        repo.add_memory(user_id=user.id, target="memory", kind="other", content="身高180cm")
+        text3 = svc._memory_text_for_turn(user.id, "今晚吃什么", "kitchen")
+        assert "身高180cm" not in text3
+        data = svc.add_memory_entry(user.id, content="习惯早睡")
+        assert any(e["content"] == "习惯早睡" for e in data["taste"])
+        entry = next(e for e in data["taste"] if e["content"] == "习惯早睡")
+        updated = svc.update_memory_entry(user.id, entry["id"], content="习惯每天早睡")
+        assert any(e["content"] == "习惯每天早睡" for e in updated["taste"])
         removed = svc.delete_memory_entry(user.id, entry["id"])
-        assert all(e["id"] != entry["id"] for e in removed["entries"])
-        # 删除会话清掉冻结快照
-        asyncio.run(svc.delete_session(user.id, s1))
-        assert load_memory_snapshot(user.id, s1) is None
+        assert all(e["id"] != entry["id"] for e in removed["taste"])
+        assert "usage" in data and "USER" not in str(data.get("safety"))
+        assert "height_cm" in data["body"]
     finally:
         db.close()
         engine.dispose()
@@ -230,24 +236,28 @@ def test_manage_memory_tool_and_skill_whitelist() -> None:
         user = _user(db, "mem_tool")
         tools = build_assistant_tools(db, user.id)
         assert any(t.name == "manage_memory" for t in tools)
-        for intent in ("profile", "fridge_status", "meals", "kitchen", "guide"):
+        for intent in ("profile", "fridge_status", "meals", "kitchen", "guide", "chitchat"):
             assert any(t.name == "manage_memory" for t in tools_for(intent, tools)), intent
         mem_tool = memory_tools(db, user.id)[0]
-        bind_call(state={"user_id": user.id, "session_id": "m1"})
-        out = json.loads(mem_tool.invoke({"action": "add", "target": "user", "kind": "avoid", "content": "不吃香菜"}))
+        bind_call(state={"user_id": user.id, "session_id": "m1", "user_text": "记住我不吃香菜"})
+        out = json.loads(asyncio.run(mem_tool.ainvoke({"action": "add", "target": "user", "kind": "avoid", "content": "不吃香菜"})))
         assert out["ok"] is True and out["entry"]["content"] == "不吃香菜"
+        bind_call(state={"user_id": user.id, "session_id": "m1", "user_text": "改成不吃香菜和葱"})
         out = json.loads(
-            mem_tool.invoke(
-                {"action": "replace", "target": "user", "kind": "avoid", "content": "不吃香菜和葱", "old_text": "不吃香菜"}
+            asyncio.run(
+                mem_tool.ainvoke(
+                    {"action": "replace", "target": "user", "kind": "avoid", "content": "不吃香菜和葱", "old_text": "不吃香菜"}
+                )
             )
         )
         assert out["ok"] is True and out["entry"]["content"] == "不吃香菜和葱"
         # 重复/非法内容返回可读错误而不抛异常
-        bad = json.loads(mem_tool.invoke({"action": "add", "target": "user", "kind": "avoid", "content": "不吃香菜和葱"}))
+        bad = json.loads(asyncio.run(mem_tool.ainvoke({"action": "add", "target": "user", "kind": "avoid", "content": "不吃香菜和葱"})))
         assert bad["ok"] is False and bad["error"] == "duplicate"
-        bad = json.loads(mem_tool.invoke({"action": "remove", "old_text": "不存在的条目"}))
+        bad = json.loads(asyncio.run(mem_tool.ainvoke({"action": "remove", "old_text": "不存在的条目"})))
         assert bad["ok"] is False and bad["error"] == "not_found"
-        out = json.loads(mem_tool.invoke({"action": "remove", "target": "user", "old_text": "香菜和葱"}))
+        bind_call(state={"user_id": user.id, "session_id": "m1", "user_text": "删掉不吃香菜和葱"})
+        out = json.loads(asyncio.run(mem_tool.ainvoke({"action": "remove", "target": "user", "old_text": "香菜和葱"})))
         assert out["ok"] is True
         rows = db.scalars(select(UserMemory).where(UserMemory.user_id == user.id)).all()
         assert all(r.is_deleted or r.status != "active" for r in rows)
@@ -288,3 +298,120 @@ def test_init_db_migrates_and_drops_legacy_user_memories() -> None:
         ).all()
     assert [(r[1], r[2], r[3]) for r in rows] == [("memory", "habit", "习惯早睡"), ("user", "taste", "喜欢清淡")]
     engine.dispose()
+
+
+def test_memory_write_routes_and_center_groups() -> None:
+    from app.modules.assistant.service import AssistantService
+    from app.modules.profile.service import ProfileService
+
+    engine, db = _db()
+    try:
+        user = _user(db, "mem_route")
+        svc = AssistantService(db)
+        ProfileService(db).get_profile(user.id)
+        saved = svc.add_memory_entry(user.id, content="不吃香菜")
+        assert any(item["content"] == "不吃香菜" for item in saved["safety"])
+        pending = svc.add_memory_entry(user.id, content="对花生过敏")
+        assert pending["needs_confirm"] is True
+        profile = ProfileService(db).get_profile(user.id)
+        assert "花生" not in (profile.get("allergens") or [])
+        confirmed = svc.add_memory_entry(user.id, content="对花生过敏", confirmed=True)
+        profile = ProfileService(db).get_profile(user.id)
+        assert "花生" in (profile.get("allergens") or [])
+        assert any("花生" in item["content"] for item in confirmed["safety"])
+        inferred = decide_memory_write(
+            op={"action": "add", "content": "喜欢清淡"},
+            user_text="今晚吃什么",
+            source="reflect",
+        )
+        assert inferred["route"] == "candidate"
+        allergy_inferred = decide_memory_write(
+            op={"action": "add", "content": "对虾过敏"},
+            user_text="今晚吃什么",
+            source="reflect",
+        )
+        assert allergy_inferred["route"] == "confirm"
+        repo = svc.repo
+        row, err = repo.add_memory(
+            user_id=user.id,
+            target="user",
+            kind="taste",
+            content="喜欢清淡",
+            status="candidate",
+            source="inferred",
+        )
+        assert row is not None and err is None
+        injected = svc._memory_text_for_turn(user.id, "今晚吃什么", "kitchen")
+        assert "喜欢清淡" not in injected
+        center = svc.list_memory_entries(user.id)
+        assert any(item["content"] == "喜欢清淡" for item in center["candidates"])
+        adopted = svc.adopt_memory_entry(user.id, int(row.id))
+        assert any(item["content"] == "喜欢清淡" for item in adopted["taste"])
+        repo.add_memory(user_id=user.id, target="memory", kind="other", content="身高180cm")
+        repo.add_memory(user_id=user.id, target="memory", kind="habit", content="饮食目标为均衡饮食，活动量轻度")
+        listed = svc.list_memory_entries(user.id)
+        texts = [item["content"] for item in listed["entries"]]
+        assert "身高180cm" not in texts
+        assert all("活动量" not in text for text in texts)
+        selected = select_memories_for_turn(
+            [
+                {"kind": "avoid", "content": "不吃香菜", "target": "user"},
+                {"kind": "other", "content": "随手记的笔记", "target": "memory"},
+            ],
+            "今晚吃什么",
+            "kitchen",
+        )
+        assert any(item["content"] == "不吃香菜" for item in selected)
+        assert all(item["content"] != "随手记的笔记" for item in selected)
+        db.commit()
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_reflect_skips_allergy_and_tool_routes_candidate(monkeypatch) -> None:
+    from app.agents.memory.memory import pop_memory_notices
+    from app.modules.assistant.service import AssistantService
+    from app.modules.profile.service import ProfileService
+
+    engine, db = _db()
+    try:
+        user = _user(db, "mem_reflect_route")
+        svc = AssistantService(db)
+        ProfileService(db).get_profile(user.id)
+        monkeypatch.setattr(
+            "app.modules.assistant.service.reflect_memories",
+            lambda **k: [{"action": "add", "kind": "avoid", "content": "对虾过敏"}],
+        )
+        results = svc._maybe_remember(user.id, "s-reflect", "今晚吃什么", "可以做虾", {"allergens": [], "avoid_foods": []})
+        assert results and results[0]["ok"] is False
+        assert svc.repo.list_memory_rows(user.id, statuses=("candidate", "active")) == []
+        profile = ProfileService(db).get_profile(user.id)
+        assert "虾" not in (profile.get("allergens") or [])
+
+        mem_tool = memory_tools(db, user.id)[0]
+        bind_call(state={"user_id": user.id, "session_id": "m-route", "user_text": "记住我不吃葱"})
+        saved = json.loads(
+            asyncio.run(mem_tool.ainvoke({"action": "add", "target": "user", "kind": "avoid", "content": "不吃葱"}))
+        )
+        assert saved["ok"] is True
+        notices = pop_memory_notices(user.id, "m-route")
+        assert notices and notices[0].get("undo") is True
+        bind_call(state={"user_id": user.id, "session_id": "m-route", "user_text": "今晚吃什么"})
+        inferred = json.loads(
+            asyncio.run(mem_tool.ainvoke({"action": "add", "target": "user", "kind": "taste", "content": "喜欢少油"}))
+        )
+        assert inferred["ok"] is True
+        assert inferred["entry"]["status"] == "candidate"
+        assert all(row.content != "喜欢少油" for row in svc.repo.list_memories(user.id))
+        bind_call(state={"user_id": user.id, "session_id": "m-route", "user_text": "记住我喜欢少油"})
+        promoted = json.loads(
+            asyncio.run(mem_tool.ainvoke({"action": "add", "target": "user", "kind": "taste", "content": "喜欢少油"}))
+        )
+        assert promoted["ok"] is True
+        assert promoted["entry"]["source"] == "explicit"
+        assert any(row.content == "喜欢少油" for row in svc.repo.list_memories(user.id))
+        db.commit()
+    finally:
+        db.close()
+        engine.dispose()

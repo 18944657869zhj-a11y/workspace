@@ -5,10 +5,6 @@ import {
   loadHome,
   loadProfile,
   saveProfile,
-  loadMemories,
-  createMemory,
-  updateMemory,
-  deleteMemory,
 } from '../../api'
 import { toast } from '../../ui'
 
@@ -158,7 +154,7 @@ watch(
     }
     if (editOpen) {
       // 档案和首页目标都以服务端为准，打开时重拉，避免沿用启动时的旧缓存
-      await Promise.all([loadProfile(), loadHome(), loadMemoryList()])
+      await Promise.all([loadProfile(), loadHome()])
       syncFromStore()
       formError.value = ''
       step.value = 1
@@ -266,95 +262,6 @@ const onSave = async () => {
   } else {
     formError.value = res?.message || '保存失败，请重试'
     toast(res?.message || '保存失败')
-  }
-}
-
-// ---- 长期记忆（Hermes 式有界双通道）：USER=用户偏好/忌口，MEMORY=Agent 笔记/习惯 ----
-const memories = ref([])
-const memUsage = ref({})
-const memTarget = ref('user')
-const memKind = ref('taste')
-const memContent = ref('')
-const memSaving = ref(false)
-const editingId = ref(null)
-
-const loadMemoryList = async () => {
-  const res = await loadMemories()
-  if (res?.code === 0 && res.data) {
-    memories.value = res.data.entries || []
-    memUsage.value = res.data.usage || {}
-  } else if (res && !res.offline && res.code !== 0) {
-    memories.value = []
-  }
-}
-
-watch(memTarget, (target) => {
-  // 通道切换时给一个常用默认类别，用户仍可手动改
-  if (target === 'user') memKind.value = 'taste'
-  else memKind.value = 'habit'
-})
-
-const targetLabel = (t) => (t === 'user' ? '用户偏好' : 'Agent 笔记')
-const kindLabel = (k) => ({ taste: '口味', avoid: '忌口', habit: '习惯', other: '其他' }[k] || k)
-const usageText = (target) => {
-  const u = memUsage.value?.[target]
-  return u ? `${u.chars}/${u.limit} 字符（${u.percent}%）` : ''
-}
-
-const resetMemoryForm = () => {
-  editingId.value = null
-  memContent.value = ''
-  memTarget.value = 'user'
-  memKind.value = 'taste'
-}
-
-const onSaveMemory = async () => {
-  const content = memContent.value.trim()
-  if (!content) {
-    toast('请填写记忆内容')
-    return
-  }
-  memSaving.value = true
-  const payload = { target: memTarget.value, kind: memKind.value, content }
-  const res = editingId.value
-    ? await updateMemory(editingId.value, payload)
-    : await createMemory(payload)
-  memSaving.value = false
-  if (res?.code === 0) {
-    toast(editingId.value ? '记忆已更新，新会话生效' : '记忆已添加，新会话生效')
-    if (res.data) {
-      memories.value = res.data.entries || []
-      memUsage.value = res.data.usage || {}
-    } else {
-      await loadMemoryList()
-    }
-    resetMemoryForm()
-  } else {
-    toast(res?.message || '保存记忆失败')
-  }
-}
-
-const onEditMemory = (entry) => {
-  editingId.value = entry.id
-  memTarget.value = entry.target || 'memory'
-  memKind.value = entry.kind || 'other'
-  memContent.value = entry.content || ''
-}
-
-const onDeleteMemory = async (entry) => {
-  if (!window.confirm(`确定删除这条记忆吗？\n${entry.content}`)) return
-  const res = await deleteMemory(entry.id)
-  if (res?.code === 0) {
-    toast('记忆已删除，新会话生效')
-    if (res.data) {
-      memories.value = res.data.entries || []
-      memUsage.value = res.data.usage || {}
-    } else {
-      await loadMemoryList()
-    }
-    if (editingId.value === entry.id) resetMemoryForm()
-  } else {
-    toast(res?.message || '删除记忆失败')
   }
 }
 </script>
@@ -647,58 +554,6 @@ const onDeleteMemory = async (entry) => {
                   :class="{ on: form[field].includes(t) }"
                   @click="toggleTag(field, t)"
                 >{{ t }}</button>
-              </div>
-            </div>
-          </section>
-
-          <section class="card pf-card">
-            <div class="card-title">🧠 长期记忆</div>
-            <p class="pf-card-note" style="margin-bottom:8px">
-              助手会记住稳定偏好、忌口和习惯；记忆在会话开始时注入，当前对话沿用旧快照，<b>新会话生效</b>。
-            </p>
-            <div class="pf-mem-usage">
-              <span>用户偏好：{{ usageText('user') || '0 字符' }}</span>
-              <span>Agent 笔记：{{ usageText('memory') || '0 字符' }}</span>
-            </div>
-            <p class="pf-empty" v-if="!memories.length">暂无长期记忆</p>
-            <div v-for="m in memories" :key="m.id" class="pf-mem-item">
-              <div class="pf-mem-text">
-                <span class="pf-mem-tag">[{{ targetLabel(m.target) }}·{{ kindLabel(m.kind) }}]</span>
-                {{ m.content }}
-              </div>
-              <div class="pf-mem-ops">
-                <button class="pf-mini-btn" @click="onEditMemory(m)">编辑</button>
-                <button class="pf-mini-btn danger" @click="onDeleteMemory(m)">删除</button>
-              </div>
-            </div>
-            <div class="pf-mem-form">
-              <div class="pf-mem-selects">
-                <label class="pf-field">
-                  <span>通道</span>
-                  <select class="pf-input" v-model="memTarget">
-                    <option value="user">用户偏好（USER）</option>
-                    <option value="memory">Agent 笔记（MEMORY）</option>
-                  </select>
-                </label>
-                <label class="pf-field">
-                  <span>类别</span>
-                  <select class="pf-input" v-model="memKind">
-                    <option value="taste">口味</option>
-                    <option value="avoid">忌口</option>
-                    <option value="habit">习惯</option>
-                    <option value="other">其他</option>
-                  </select>
-                </label>
-              </div>
-              <label class="pf-field">
-                <span>内容</span>
-                <input class="pf-input" v-model="memContent" maxlength="500" placeholder="例如：喜欢清淡、不吃香菜">
-              </label>
-              <div class="pf-mem-actions">
-                <button class="btn btn-primary half pf-mem-save" :disabled="memSaving" @click="onSaveMemory">
-                  {{ memSaving ? '保存中...' : editingId ? '更新记忆' : '添加记忆' }}
-                </button>
-                <button v-if="editingId" class="btn btn-dark half pf-mem-save" @click="resetMemoryForm">取消编辑</button>
               </div>
             </div>
           </section>

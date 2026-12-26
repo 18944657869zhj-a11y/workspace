@@ -23,3 +23,4 @@ def system_prompt(intent: str) -> str:
         return ""
     base = _read("base.md")
     return _read(spec.prompt_file).replace("{base}", base).strip()
+

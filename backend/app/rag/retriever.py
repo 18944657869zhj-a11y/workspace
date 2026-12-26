@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.llm.trace import observe_span, set_span_output
-from app.rag.parent_store import get_parents
+from app.rag.repository import get_parents
 from app.rag.vector_store import get_vector_store
 
 logger = get_logger("rag")

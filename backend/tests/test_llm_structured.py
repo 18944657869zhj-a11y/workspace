@@ -53,5 +53,5 @@ def test_fast_feature_uses_fast_chat_model() -> None:
         patch("app.llm.json.get_fast_chat_model", return_value=fast),
         patch("app.llm.json.get_chat_model", return_value=slow),
     ):
-        assert invoke_structured(_Demo, "sys", "user", feature="assistant_rewrite").name == "快"
+        assert invoke_structured(_Demo, "sys", "user", feature="assistant").name == "快"
         assert invoke_structured(_Demo, "sys", "user", feature="knowledge").name == "慢"

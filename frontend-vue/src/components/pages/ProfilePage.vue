@@ -84,7 +84,7 @@ const onAuthBtn = () => {
         <span class="pe-icon">📋</span>
         <div class="pe-main">
           <b>健康档案</b>
-          <small>{{ hasProfile ? '个人信息、营养目标与长期记忆' : '完善个人信息，生成专属营养目标' }}</small>
+          <small>{{ hasProfile ? '个人信息与营养目标' : '完善个人信息，生成专属营养目标' }}</small>
         </div>
         <span class="pe-arrow">›</span>
       </div>

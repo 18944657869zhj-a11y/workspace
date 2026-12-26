@@ -124,3 +124,7 @@
 {"utterance": "没变啊", "intent": "profile", "is_write_turn": false, "previous_workflow": "profile", "note": "质疑句粘住原写流程"}
 {"utterance": "你不知道多少克吗", "intent": "meals", "is_write_turn": false, "previous_workflow": "meals", "draft": {"action": "log_meal"}, "note": "记餐克重追问：草稿黏性"}
 {"utterance": "删掉", "intent": "fridge_status", "is_write_turn": true, "previous_workflow": "fridge_status", "draft": {"action": "delete_fridge_item", "item_ids": [1]}, "note": "冰箱删除跟进句：草稿黏性"}
+{"utterance": "1个西红柿加回去", "intent": "fridge_status", "is_write_turn": true, "note": "口语加回，不能靠添加动词表"}
+{"utterance": "把1个西红柿加回去", "intent": "fridge_status", "is_write_turn": true, "note": "带把字的加回"}
+{"utterance": "把他删了", "intent": "fridge_status", "is_write_turn": true, "previous_workflow": "fridge_status", "note": "代词删除，对象来自历史"}
+{"utterance": "冰箱里有什么临期的", "intent": "fridge_status", "is_write_turn": false, "note": "查询不得被历史里的删除带进写"}

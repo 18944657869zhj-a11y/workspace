@@ -6,23 +6,14 @@ from typing import Any
 
 from langchain_core.messages import SystemMessage, ToolMessage
 
-from app.agents.writes.policy import is_write_turn
-
-
 def buffer_write_turn(decision: dict[str, Any] | None, text: str) -> bool:
-    """本轮是否需要按回合缓冲文本。
-
-    触发条件：decision.write_hint 非空 OR is_write_turn(decision.intent, text)。
-    write_hint 是模型在意图判定时一并给出的写动作提示；is_write_turn 是确定性 OR 兜底。
-    """
+    """本轮是否需要按回合缓冲文本。只读理解结果里的写动作。"""
     if not isinstance(decision, dict):
         return False
     intent = str(decision.get("intent") or "")
     if not intent:
         return False
-    if str(decision.get("write_hint") or "").strip():
-        return True
-    return is_write_turn(intent, text)
+    return bool(str(decision.get("write_action") or decision.get("write_hint") or "").strip())
 
 
 def visible_stream_text(msg: Any) -> str:

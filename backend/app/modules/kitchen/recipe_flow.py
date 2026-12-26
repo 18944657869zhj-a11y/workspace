@@ -243,13 +243,11 @@ async def stream_recipes(
     ingredients: str = "",
     skill: str = "",
     followup: str = "",
-    thread_id: str = "",
     mode: str = MODE_EAT,
     dishes: int = 3,
     ctx: RecipeContext | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """流式生成菜谱：逐段 delta 输出，失败时把示例菜谱作为一段文本推给前端。"""
-    _ = thread_id  # 保留参数兼容调用方，流式阶段不依赖会话线程
     ctx = _with_ingredients(ctx or RecipeContext(), ingredients, mode)
     # followup 是用户追问原话，缺省用标准推荐请求
     request = followup or f"帮我推荐{meal_type}菜单，{people_count}人用餐。"

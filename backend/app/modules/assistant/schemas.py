@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 
 class AssistantChatIn(BaseModel):
@@ -15,15 +15,6 @@ class AssistantChatIn(BaseModel):
     debug: bool = False
     # 会话隔离：与 JWT user_id 一起构成账本与 checkpoint 键；不传则服务端新建
     session_id: str | None = Field(default=None, max_length=80)
-    # 兼容旧字段名
-    thread_id: str | None = Field(default=None, max_length=80)
-
-    @model_validator(mode="after")
-    def _prefer_session_id(self) -> AssistantChatIn:
-        # 统一收敛到 session_id，旧客户端传 thread_id 时仍可续接同一会话
-        if not self.session_id and self.thread_id:
-            self.session_id = self.thread_id
-        return self
 
 
 class AssistantSessionCreateIn(BaseModel):
@@ -33,11 +24,12 @@ class AssistantSessionCreateIn(BaseModel):
 
 
 class MemoryCreateIn(BaseModel):
-    """记忆管理页新增条目请求体。"""
+    """记忆中心一句话添加；kind/target 可空，由服务端分类。"""
 
     target: str | None = Field(default=None, max_length=20)
-    kind: str = Field(min_length=1, max_length=40)
+    kind: str | None = Field(default=None, max_length=40)
     content: str = Field(min_length=1, max_length=1000)
+    confirmed: bool = False
 
 
 class MemoryUpdateIn(BaseModel):

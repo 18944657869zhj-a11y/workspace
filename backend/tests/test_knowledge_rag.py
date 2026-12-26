@@ -7,7 +7,7 @@ import json
 
 from app.core.config import Settings
 from app.rag import retriever
-from app.rag.chunking import CHILD_SIZE, parent_id, split_markdown
+from app.rag.pipeline import CHILD_SIZE, parent_id, split_markdown
 from app.rag.retriever import Hit, valid_refs
 
 NESTED = """# 三、食养原则和建议

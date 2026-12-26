@@ -8,12 +8,27 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY pyproject.toml uv.lock* ./
 RUN pip install --no-cache-dir -U pip && \
     pip install --no-cache-dir \
-      "fastapi>=0.115.0" "uvicorn[standard]>=0.32.0" "pydantic-settings>=2.6.0" \
-      "sqlalchemy>=2.0" "pymysql==1.1.1" "python-multipart>=0.0.12" \
-      "openai>=1.55.0" "langchain-openai>=0.2.0" "langchain-milvus>=0.1.0" \
-      "langchain-ollama>=0.2.0" "langchain-text-splitters>=0.3.0" \
-      "langgraph>=0.2.0" "langgraph-checkpoint-mysql[aiomysql]>=2.0.0" \
-      "langfuse>=2.0.0" "redis>=5.0.0"
+      "aio-pika>=9.5.0" \
+      "fastapi>=0.168.0" \
+      "httpx>=0.28.0" \
+      "langchain>=1.7.0" \
+      "langchain-milvus>=0.4.0" \
+      "langchain-ollama>=1.2.0" \
+      "langchain-openai>=1.8.9" \
+      "langchain-text-splitters>=1.2.0" \
+      "langfuse>=5.3.0" \
+      "langgraph>=1.3.3" \
+      "langgraph-checkpoint-mysql[aiomysql]>=3.0.0" \
+      "mineru-open-sdk>=0.2.5" \
+      "openai>=3.68.0" \
+      "pydantic-settings>=2.16.4" \
+      "pymupdf>=1.26.0" \
+      "cryptography" \
+      "pymysql==1.1.1" \
+      "python-multipart>=0.0.34" \
+      "redis>=8.2.1" \
+      "sqlalchemy>=2.0" \
+      "uvicorn[standard]>=0.56.0"
 
 COPY . .
 

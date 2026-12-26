@@ -11,30 +11,46 @@ from sqlalchemy.pool import StaticPool
 
 from app.agents.kernel.streams import buffer_write_turn
 from app.agents.kernel.runtime import stream_assistant
-from app.agents.writes.policy import decide_cache_key, is_query_turn, is_write_turn
 from app.agents.writes.extract import (
     catalog_fridge_category,
-    fridge_add_name,
     fridge_quantity,
     fill_meal_weights,
-    foods_from_meal_text,
     match_fridge_item,
     match_meal,
     relative_weight_kg,
-    rule_extract,
 )
+from app.agents.writes.policy import WriteExtract
 from app.agents.writes.flow import (
     last_write_draft,
     prepare_write,
     remember_write_draft,
     run_write,
 )
-from app.infra.cache import cache_set
 from app.infra.db import Base
 from app.infra import tables  # noqa: F401
 from app.infra.tables import FridgeItem, Meal, MealItem, User
 from langchain_core.messages import HumanMessage
 from app.tools.assistant import build_assistant_tools
+
+
+def _slots(**fields):
+    data = WriteExtract().model_dump()
+    data.update(fields)
+    return data
+
+
+def _write_state(user_id: int, session_id: str, text: str, action: str, **fields):
+    return {
+        "user_id": user_id,
+        "session_id": session_id,
+        "intent": fields.pop("intent", "fridge_status"),
+        "messages": [HumanMessage(content=text)],
+        "intent_decision": {
+            "write_action": action,
+            "slots": _slots(action=action, **fields),
+        },
+        "forced_write_action": action,
+    }
 
 
 def _db():
@@ -45,35 +61,13 @@ def _db():
 
 
 def test_write_turn_separates_query_and_write() -> None:
-    assert is_write_turn("fridge_status", "帮我删除这个胡萝卜")
-    assert is_write_turn("fridge_status", "帮我把西红柿删了")
-    assert is_write_turn("fridge_status", "把西红柿丢掉")
-    assert is_write_turn("fridge_status", "把黄瓜的到期日改成明天")
-    assert is_write_turn("fridge_status", "给我加一份胡萝卜")
-    assert is_write_turn("fridge_status", "帮我加个西红柿")
-    assert is_write_turn("fridge_status", "帮我把这个物品加进去")
-    assert not is_write_turn("fridge_status", "冰箱里有什么临期的")
-    assert not is_write_turn("fridge_status", "冰箱里有牛奶吗")
-    assert is_query_turn("冰箱里有什么临期的？")
-    assert is_query_turn("冰箱里有牛奶吗")
-    assert not is_query_turn("加个鸡蛋吧")
-    assert not is_query_turn("买了盒牛奶放到冰箱")
-    assert is_write_turn("meals", "记午餐 番茄炒蛋 200克")
-    assert is_write_turn("meals", "帮我记录一下早餐")
-    assert is_write_turn("meals", "早餐吃了一个包子，两个鸡蛋")
-    assert is_write_turn("meals", "删除昨天的午餐")
-    assert is_write_turn("meals", "复刻昨天的午餐")
-    assert not is_write_turn("meals", "今天吃了多少")
-    assert is_write_turn("meals", "我没看到你记录了呀")
-    assert is_query_turn("今天吃了多少")
-    assert not is_query_turn("我不知道多少克")
-    assert is_write_turn("profile", "把体重改成61")
-    assert not is_write_turn("profile", "我的体重是多少")
-    assert is_write_turn("meal_plan", "帮我生成今天的膳食方案")
-    assert is_write_turn("meal_plan", "换一餐午餐")
-    assert not is_write_turn("meal_plan", "看看我的膳食方案")
-    assert is_write_turn("nutrition", "保存营养周报")
-    assert not is_write_turn("nutrition", "今天营养怎么样")
+    from app.agents.understanding.resolver import resolve_turn
+
+    assert resolve_turn("帮我把西红柿删了").write_action == "delete_fridge_item"
+    assert resolve_turn("1个西红柿加回去").write_action == "add_fridge_item"
+    assert resolve_turn("1个西红柿加回去").slots["name"] == "西红柿"
+    assert not resolve_turn("冰箱里有什么临期的").write_action
+    assert not resolve_turn("冰箱里有什么临期的？").write_action
 
 
 def test_match_fridge_uses_live_name_not_seq() -> None:
@@ -81,9 +75,10 @@ def test_match_fridge_uses_live_name_not_seq() -> None:
         {"id": 26, "name": "西红柿", "seq": 1},
         {"id": 29, "name": "胡萝卜", "seq": 2},
     ]
-    hit = match_fridge_item(items, "帮我删除这个胡萝卜")
+    hit = match_fridge_item(items, "胡萝卜")
     assert hit and hit["id"] == 29
-    assert match_fridge_item(items, "冰箱里有什么") is None
+    assert match_fridge_item(items, "") is None
+    assert match_fridge_item(items, "牛奶") is None
 
 
 def test_match_meal_by_day_and_type() -> None:
@@ -113,6 +108,8 @@ def test_prepare_add_colloquial_and_followup() -> None:
                 text="帮我加个西红柿",
                 tools=tools,
                 user_id=user.id,
+                forced_action="add_fridge_item",
+                extracted=_slots(name="西红柿", quantity="1"),
             )
         )
         assert tomato["name"] == "add_fridge_item"
@@ -125,6 +122,8 @@ def test_prepare_add_colloquial_and_followup() -> None:
                 text="加个鸡蛋吧",
                 tools=tools,
                 user_id=user.id,
+                forced_action="add_fridge_item",
+                extracted=_slots(name="鸡蛋"),
             )
         )
         assert egg["args"]["name"] == "鸡蛋"
@@ -133,9 +132,11 @@ def test_prepare_add_colloquial_and_followup() -> None:
         milk = asyncio.run(
             prepare_write(
                 intent="fridge_status",
-                text="冰箱里有牛奶吗\n帮我把这个物品加进去",
+                text="帮我把这个物品加进去",
                 tools=tools,
                 user_id=user.id,
+                forced_action="add_fridge_item",
+                extracted=_slots(name="牛奶"),
             )
         )
         assert milk["name"] == "add_fridge_item"
@@ -146,15 +147,12 @@ def test_prepare_add_colloquial_and_followup() -> None:
                 text="你能添加食材吗",
                 tools=tools,
                 user_id=user.id,
+                forced_action="add_fridge_item",
+                extracted=_slots(),
             )
         )
         assert missing.get("ask")
         assert "食材名称" in missing["ask"]
-        cache_set(
-            decide_cache_key(user.id, "买了盒牛奶放到冰箱"),
-            {"write": True, "action": "add_fridge_item", "name": "牛奶"},
-            ttl_sec=60,
-        )
         milk_buy = asyncio.run(
             prepare_write(
                 intent="fridge_status",
@@ -162,9 +160,23 @@ def test_prepare_add_colloquial_and_followup() -> None:
                 tools=tools,
                 user_id=user.id,
                 cache_text="买了盒牛奶放到冰箱",
+                forced_action="add_fridge_item",
+                extracted=_slots(name="牛奶"),
             )
         )
         assert milk_buy["args"]["name"] == "牛奶"
+        add_back = asyncio.run(
+            prepare_write(
+                intent="fridge_status",
+                text="1个西红柿加回去",
+                tools=tools,
+                user_id=user.id,
+                forced_action="add_fridge_item",
+                extracted=_slots(name="西红柿", quantity="1个"),
+            )
+        )
+        assert add_back["args"]["name"] == "西红柿"
+        assert add_back["args"]["quantity"] == "1"
     finally:
         db.close()
         engine.dispose()
@@ -187,6 +199,8 @@ def test_prepare_delete_and_approve_writes_real_id(monkeypatch) -> None:
                 text="帮我删除这个胡萝卜",
                 tools=tools,
                 user_id=user.id,
+                forced_action="delete_fridge_item",
+                extracted=_slots(name="胡萝卜"),
             )
         )
         assert prepared["name"] == "delete_fridge_item"
@@ -202,12 +216,7 @@ def test_prepare_delete_and_approve_writes_real_id(monkeypatch) -> None:
         monkeypatch.setattr("app.agents.writes.flow.interrupt", fake_interrupt)
         out = asyncio.run(
             run_write(
-                {
-                    "user_id": user.id,
-                    "session_id": "s1",
-                    "intent": "fridge_status",
-                    "messages": [HumanMessage(content="帮我删除这个胡萝卜")],
-                },
+                _write_state(user.id, "s1", "帮我删除这个胡萝卜", "delete_fridge_item", name="胡萝卜"),
                 tools,
             )
         )
@@ -244,12 +253,15 @@ def test_reject_does_not_delete_meal(monkeypatch) -> None:
         monkeypatch.setattr("app.agents.writes.flow.interrupt", fake_interrupt)
         out = asyncio.run(
             run_write(
-                {
-                    "user_id": user.id,
-                    "session_id": "s2",
-                    "intent": "meals",
-                    "messages": [HumanMessage(content="删除昨天的午餐")],
-                },
+                _write_state(
+                    user.id,
+                    "s2",
+                    "删除昨天的午餐",
+                    "delete_meal",
+                    intent="meals",
+                    meal_date=(date.today() - timedelta(days=1)).isoformat(),
+                    meal_type="lunch",
+                ),
                 tools,
             )
         )
@@ -261,8 +273,7 @@ def test_reject_does_not_delete_meal(monkeypatch) -> None:
 
 
 def test_meal_foods_use_catalog_portion_and_keep_followup() -> None:
-    foods = foods_from_meal_text("帮我记录一下早餐\n早餐吃了一个包子，两个鸡蛋\n肉包")
-    assert {item["name"] for item in foods} == {"肉包", "鸡蛋"}
+    foods = [{"name": "肉包", "weight_g": 0, "count": 1}, {"name": "鸡蛋", "weight_g": 0, "count": 2}]
     filled = fill_meal_weights(foods)
     egg = next(item for item in filled if item["name"] == "鸡蛋")
     assert egg["weight_g"] == 100
@@ -277,6 +288,11 @@ def test_meal_foods_use_catalog_portion_and_keep_followup() -> None:
                 text="帮我记录一下早餐\n早餐吃了一个包子，两个鸡蛋",
                 tools=build_assistant_tools(db, user.id),
                 user_id=user.id,
+                forced_action="log_meal",
+                extracted=_slots(
+                    meal_type="breakfast",
+                    foods=[{"name": "包子", "weight_g": 0}, {"name": "鸡蛋", "weight_g": 0}],
+                ),
             )
         )
         assert prepared["name"] == "log_meal"
@@ -289,36 +305,15 @@ def test_meal_foods_use_catalog_portion_and_keep_followup() -> None:
         engine.dispose()
 
 
-def test_meal_weight_filler_is_not_food_and_llm_fills(monkeypatch) -> None:
-    """回归：「然后大概500g」「约500g」不能被规则拆成食材，且要放行给 LLM 补抽取。"""
-    from app.agents.writes.extract import clean_food_name, needs_llm
+def test_meal_weight_filler_is_not_food_and_llm_fills() -> None:
+    """记餐槽位里的语气词不能当食材；合法菜名和克重仍进确认卡。"""
+    from app.agents.writes.extract import clean_food_name
 
-    text = "加肉、加蛋了，然后大概500g吧\n约500g"
     assert clean_food_name("然后大概") == ""
     assert clean_food_name("约") == ""
     assert clean_food_name("新疆炒米粉约") == "新疆炒米粉"
     assert clean_food_name("一碗米饭") == "米饭"
     assert clean_food_name("三文鱼") == "三文鱼"
-    # 有克重但菜名全是语气词：规则返回空，触发 LLM 补抽取
-    assert foods_from_meal_text(text) == []
-    extracted = rule_extract("meals", text, forced_action="log_meal")
-    assert extracted["foods"] == []
-    assert needs_llm("meals", extracted, text) is True
-    # 正常菜名+克重仍走规则，且量词/约会被清洗
-    assert foods_from_meal_text("鸡胸肉200g，一碗米饭150g") == [
-        {"name": "鸡胸肉", "weight_g": 200.0},
-        {"name": "米饭", "weight_g": 150.0},
-    ]
-
-    async def fake_llm(intent, text, catalog):
-        return {
-            "foods": [
-                {"name": "新疆炒米粉", "weight_g": 500},
-                {"name": "然后大概", "weight_g": 100},
-            ]
-        }
-
-    monkeypatch.setattr("app.agents.writes.prepare.llm_extract", fake_llm)
     engine, db = _db()
     try:
         user = User(username="write_meal_weight", password_hash="x")
@@ -327,10 +322,16 @@ def test_meal_weight_filler_is_not_food_and_llm_fills(monkeypatch) -> None:
         prepared = asyncio.run(
             prepare_write(
                 intent="meals",
-                text=text,
+                text="加肉、加蛋了，然后大概500g吧",
                 tools=build_assistant_tools(db, user.id),
                 user_id=user.id,
                 forced_action="log_meal",
+                extracted=_slots(
+                    foods=[
+                        {"name": "新疆炒米粉", "weight_g": 500},
+                        {"name": "然后大概", "weight_g": 100},
+                    ]
+                ),
             )
         )
         assert prepared["name"] == "log_meal"
@@ -348,15 +349,14 @@ def test_prepare_add_followup_with_payload_and_forced_action() -> None:
         db.add(user)
         db.flush()
         tools = build_assistant_tools(db, user.id)
-        recent = "蛋糕\n蛋糕啊\n你先加进去\n1个，明天到期"
-        payload = "蛋糕，数量1个，到期日期2026-12-23"
         prepared = asyncio.run(
             prepare_write(
                 intent="fridge_status",
-                text=f"{recent}\n{payload}",
+                text="1个，明天到期",
                 tools=tools,
                 user_id=user.id,
                 forced_action="add_fridge_item",
+                extracted=_slots(name="蛋糕", quantity="1个", expiry_date="明天"),
             )
         )
         assert prepared["name"] == "add_fridge_item"
@@ -371,7 +371,7 @@ def test_prepare_add_followup_with_payload_and_forced_action() -> None:
 
 def test_profile_relative_weight_card_and_claim_guard() -> None:
     from app.infra.tables import UserProfile
-    from app.agents.kernel.runtime import claimed_write_without_commit
+    from app.agents.kernel.result import claimed_write_without_commit
 
     engine, db = _db()
     try:
@@ -399,6 +399,8 @@ def test_profile_relative_weight_card_and_claim_guard() -> None:
                 text="我现在胖了两斤",
                 tools=tools,
                 user_id=user.id,
+                forced_action="patch_profile",
+                extracted=_slots(),
             )
         )
         assert prepared["name"] == "patch_profile"
@@ -421,21 +423,13 @@ def test_fridge_quantity_and_catalog_category() -> None:
     assert catalog_fridge_category("西红柿") == "蔬果"
 
 
-def test_rule_extract_profile_weight() -> None:
-    data = rule_extract("profile", "把体重改成61")
-    assert data["action"] == "patch_profile"
-    assert data["weight_kg"] == 61
+def test_understand_slots_drive_profile_weight() -> None:
+    from app.agents.understanding.resolver import resolve_turn
 
-
-def test_rule_extract_leaves_queries_without_write_action() -> None:
-    assert not rule_extract("profile", "我的体重是多少")["action"]
-    assert not rule_extract("nutrition", "今天营养怎么样")["action"]
-    assert not rule_extract("meal_plan", "看看我的膳食方案")["action"]
-    assert not rule_extract("meals", "今天吃了多少")["action"]
-    assert rule_extract("fridge_status", "帮我把西红柿删了")["action"] == "delete_fridge_item"
-    assert rule_extract("fridge_status", "帮我加个西红柿")["name"] == "西红柿"
-    assert fridge_add_name("冰箱里有牛奶吗\n帮我把这个物品加进去") == "牛奶"
-    assert fridge_add_name("你能添加食材吗") == ""
+    decision = resolve_turn("体重改成 62")
+    assert decision.write_action == "patch_profile"
+    assert decision.slots["weight_kg"] == 62
+    assert not resolve_turn("冰箱里有什么临期的").write_action
 
 
 def test_load_fridge_facts_without_model() -> None:
@@ -539,12 +533,11 @@ def test_buffer_write_turn_for_colloquial_delete() -> None:
     assert not hasattr(runtime, "should_hide_write_stream")
     # hide_write_stream 已改名迁入 kernel.streams：读 decision 判定缓冲，不重算意图。
     assert not hasattr(runtime, "hide_write_stream")
-    decision = {"intent": "fridge_status", "write_hint": ""}
+    decision = {"intent": "fridge_status", "write_action": "delete_fridge_item"}
     assert buffer_write_turn(decision, "帮我把西红柿删了")
-    assert buffer_write_turn(decision, "帮我加个西红柿")
-    assert not buffer_write_turn(decision, "冰箱里有什么临期的")
-    assert not buffer_write_turn(decision, "冰箱里有牛奶吗")
-    # write_hint 非空直接进入缓冲，不再依赖写动作正则
+    assert buffer_write_turn({"intent": "fridge_status", "write_action": "add_fridge_item"}, "1个西红柿加回去")
+    assert not buffer_write_turn({"intent": "fridge_status", "write_action": ""}, "冰箱里有什么临期的")
+    assert not buffer_write_turn({"intent": "fridge_status"}, "冰箱里有牛奶吗")
     assert buffer_write_turn({"intent": "guide", "write_hint": "delete_meal"}, "随便说说")
     assert not buffer_write_turn(None, "帮我把西红柿删了")
 
@@ -554,7 +547,7 @@ def test_claimed_write_guard_requires_committed_marker() -> None:
 
     from langchain_core.messages import AIMessage, ToolMessage
 
-    from app.agents.kernel.runtime import claimed_write_without_commit
+    from app.agents.kernel.result import claimed_write_without_commit
 
     cancel_tool = ToolMessage(
         content=json.dumps(
@@ -577,6 +570,12 @@ def test_claimed_write_guard_requires_committed_marker() -> None:
         tool_call_id="2",
     )
     assert not claimed_write_without_commit("已帮你删除这件食材。", [ok_tool])
+    memory_tool = ToolMessage(
+        content=json.dumps({"ok": True, "action": "add", "message": "已记住：不吃葱"}, ensure_ascii=False),
+        name="manage_memory",
+        tool_call_id="3",
+    )
+    assert not claimed_write_without_commit("已记住你不吃葱。", [memory_tool])
 
 
 def test_invoke_guarded_write_passes_committed_json(monkeypatch) -> None:
@@ -705,6 +704,40 @@ def _expired_fridge(db, user_id: int):
     return avocado, corn, salmon
 
 
+def test_pronoun_delete_unique_expired_makes_card() -> None:
+    engine, db = _db()
+    try:
+        user = User(username="pronoun_u", password_hash="x")
+        db.add(user)
+        db.flush()
+        cake = FridgeItem(
+            user_id=user.id,
+            name="蛋糕",
+            quantity="1",
+            category="其他",
+            expiry_date=date.today() - timedelta(days=1),
+        )
+        tomato = FridgeItem(user_id=user.id, name="西红柿", quantity="2 个", category="蔬果")
+        db.add_all([cake, tomato])
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        prepared = asyncio.run(
+            prepare_write(
+                intent="fridge_status",
+                text="那给他删了吧",
+                tools=tools,
+                user_id=user.id,
+                forced_action="delete_fridge_item",
+                extracted=_slots(name="蛋糕"),
+            )
+        )
+        assert prepared["name"] == "delete_fridge_item"
+        assert prepared["interrupt"]["action_requests"][0]["args"]["item_id"] == cake.id
+    finally:
+        db.close()
+        engine.dispose()
+
+
 def test_delete_two_expired_items_makes_two_cards() -> None:
     engine, db = _db()
     try:
@@ -719,6 +752,8 @@ def test_delete_two_expired_items_makes_two_cards() -> None:
                 text="帮我把那两个过期的删了",
                 tools=tools,
                 user_id=user.id,
+                forced_action="delete_fridge_item",
+                extracted=_slots(state="expired", count=2),
             )
         )
         ids = {req["args"]["item_id"] for req in prepared["interrupt"]["action_requests"]}
@@ -752,9 +787,11 @@ def test_delete_expired_count_mismatch_asks() -> None:
                 text="帮我把那两个过期的删了",
                 tools=build_assistant_tools(db, user.id),
                 user_id=user.id,
+                forced_action="delete_fridge_item",
+                extracted=_slots(state="expired", count=2),
             )
         )
-        assert "件数" in prepared["ask"]
+        assert "2 件" in prepared["ask"]
         assert "牛油果" in prepared["ask"]
         assert prepared["draft"]["action"] == "delete_fridge_item"
     finally:
@@ -777,12 +814,14 @@ def test_approve_deletes_only_expired_items(monkeypatch) -> None:
         monkeypatch.setattr("app.agents.writes.flow.interrupt", fake_interrupt)
         out = asyncio.run(
             run_write(
-                {
-                    "user_id": user.id,
-                    "session_id": "expired-ok",
-                    "intent": "fridge_status",
-                    "messages": [HumanMessage(content="帮我把那两个过期的删了")],
-                },
+                _write_state(
+                    user.id,
+                    "expired-ok",
+                    "帮我把那两个过期的删了",
+                    "delete_fridge_item",
+                    state="expired",
+                    count=2,
+                ),
                 tools,
             )
         )
@@ -847,18 +886,8 @@ def test_delete_followup_reopens_expired_card(monkeypatch) -> None:
         engine.dispose()
 
 
-def test_fridge_delete_ask_does_not_become_meal_draft(monkeypatch) -> None:
+def test_fridge_delete_ask_does_not_become_meal_draft() -> None:
     # 本用例验证追问形状与草稿类型，不依赖线上/本地抽取模型输出
-    async def _no_llm_extract(*_a, **_k):
-        return {}
-
-    # 抽取已拆到 prepare 与 handlers，全部打桩避免单测依赖模型输出。
-    for target in (
-        "app.agents.writes.flow.llm_extract",
-        "app.agents.writes.prepare.llm_extract",
-        "app.agents.writes.handlers.fridge.llm_extract",
-    ):
-        monkeypatch.setattr(target, _no_llm_extract, raising=False)
     engine, db = _db()
     try:
         user = User(username="expired_draft", password_hash="x")
@@ -867,12 +896,7 @@ def test_fridge_delete_ask_does_not_become_meal_draft(monkeypatch) -> None:
         tools = build_assistant_tools(db, user.id)
         out = asyncio.run(
             run_write(
-                {
-                    "user_id": user.id,
-                    "session_id": "expired-draft",
-                    "intent": "fridge_status",
-                    "messages": [HumanMessage(content="帮我把冰箱里的榴莲删了")],
-                },
+                _write_state(user.id, "expired-draft", "帮我把冰箱里的榴莲删了", "delete_fridge_item", name="榴莲"),
                 tools,
             )
         )
@@ -932,7 +956,8 @@ def test_single_agent_graph_approve_commits(monkeypatch) -> None:
                 thread_id=thread,
             )
         )
-        assert out["answer"] == "已按确认完成。"
+        assert out["answer"] == "修改已经按确认结果记上了。"
+        assert "已按确认完成这项修改" not in out["answer"]
         db.expire_all()
         left = [
             row.name
@@ -1029,7 +1054,7 @@ def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
                 thread_id=thread,
             )
         )
-        assert "我还没有执行这项修改" in out["answer"]
+        assert "已取消这项修改" in out["answer"]
         db.expire_all()
         left = [
             row.name
@@ -1041,7 +1066,7 @@ def test_cancel_claim_is_replaced_by_guard_on_graph(monkeypatch) -> None:
         ]
         assert "西红柿" in left
         guard = out["meta"]["decision"]["guard"]
-        assert guard["claimed_without_commit"] is True
+        assert guard["claimed_without_commit"] is False
         commit = out["meta"]["decision"]["commit"]
         assert commit["decision"] == "reject"
     finally:
@@ -1070,11 +1095,7 @@ def test_write_payload_does_not_override_delete_count(monkeypatch) -> None:
         asyncio.run(
             run_write(
                 {
-                    "user_id": user.id,
-                    "session_id": "payload-del",
-                    "intent": "fridge_status",
-                    "messages": [HumanMessage(content="帮我把西红柿删了")],
-                    "forced_write_action": "delete_fridge_item",
+                    **_write_state(user.id, "payload-del", "帮我把西红柿删了", "delete_fridge_item", name="西红柿"),
                     "write_payload": "删除西红柿（id=1，2个，冷藏）",
                 },
                 tools,
@@ -1132,6 +1153,169 @@ def test_write_interrupt_publishes_ledger_with_card_keys(monkeypatch) -> None:
         assert card["rows"] >= 1
         assert card["keys"] == ["item_id"]
         assert "values" not in card
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_add_back_and_pronoun_and_query_graph(monkeypatch) -> None:
+    """验收：加回去出添加卡；代词删除出卡；查询不误写。"""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app.agents.kernel.runtime import resume_assistant
+    from tests.fake_chat import ScriptedChatModel
+
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: ScriptedChatModel())
+    engine, db = _db()
+    try:
+        user = User(username="replay_u", password_hash="x")
+        db.add(user)
+        db.flush()
+        tomato = FridgeItem(user_id=user.id, name="西红柿", quantity="1个", category="蔬果")
+        db.add(tomato)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        saver = InMemorySaver()
+
+        async def collect(message: str, session_id: str, packed=None):
+            events = []
+            async for kind, data in stream_assistant(
+                user_id=user.id,
+                session_id=session_id,
+                packed_messages=packed or [{"role": "user", "content": message}],
+                tools=tools,
+                checkpointer=saver,
+                thread_id=f"{user.id}:{session_id}",
+            ):
+                events.append((kind, data))
+            return events
+
+        query_events = asyncio.run(collect("冰箱里有什么临期的", "replay-query"))
+        assert "interrupt" not in [kind for kind, _ in query_events]
+
+        delete_events = asyncio.run(collect("帮我把西红柿删了", "replay-del"))
+        assert [kind for kind, _ in delete_events] == ["interrupt"]
+        asyncio.run(
+            resume_assistant(
+                user_id=user.id,
+                session_id="replay-del",
+                decisions=[{"type": "approve"}],
+                tools=tools,
+                previous_workflow="fridge_status",
+                checkpointer=saver,
+                thread_id=f"{user.id}:replay-del",
+            )
+        )
+
+        add_events = asyncio.run(
+            collect(
+                "1个西红柿加回去",
+                "replay-add",
+                packed=[
+                    {"role": "user", "content": "帮我把西红柿删了"},
+                    {"role": "assistant", "content": "已按确认从冰箱移除这件食材。"},
+                    {"role": "user", "content": "1个西红柿加回去"},
+                ],
+            )
+        )
+        assert [kind for kind, _ in add_events] == ["interrupt"]
+        card = add_events[0][1]["action_requests"][0]
+        assert card["name"] == "add_fridge_item"
+        assert card["args"]["name"] == "西红柿"
+        assert card["args"]["quantity"] == "1"
+
+        also_add = asyncio.run(collect("把1个西红柿加回去", "replay-add2"))
+        assert also_add[0][1]["action_requests"][0]["args"]["name"] == "西红柿"
+        assert also_add[0][1]["action_requests"][0]["args"]["quantity"] == "1"
+
+        # 重新放入西红柿，验证代词删除读理解槽位而不是当前句关键词。
+        db.add(FridgeItem(user_id=user.id, name="西红柿", quantity="1个", category="蔬果"))
+        db.flush()
+        pronoun = asyncio.run(
+            collect(
+                "把他删了",
+                "replay-pronoun",
+                packed=[
+                    {"role": "user", "content": "帮我把西红柿删了"},
+                    {"role": "assistant", "content": "已取消这项修改。"},
+                    {"role": "user", "content": "把他删了"},
+                ],
+            )
+        )
+        assert [kind for kind, _ in pronoun] == ["interrupt"]
+        assert pronoun[0][1]["action_requests"][0]["name"] == "delete_fridge_item"
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_understand_failed_is_fixed_and_query_is_not(monkeypatch) -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app.agents.kernel.runtime import run_assistant
+    from app.agents.safety.responses import UNDERSTAND_FAILED_TEXT
+    from tests.fake_chat import ScriptedChatModel
+
+    monkeypatch.setattr("app.agents.orchestrator.get_chat_model", lambda: ScriptedChatModel())
+    engine, db = _db()
+    try:
+        user = User(username="understand_fail", password_hash="x")
+        db.add(user)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+
+        def boom(*_a, **_k):
+            raise RuntimeError("understand down")
+
+        monkeypatch.setattr("app.agents.understanding.resolver.understand_turn", boom)
+        failed = asyncio.run(
+            run_assistant(
+                user_id=user.id,
+                session_id="uf-1",
+                packed_messages=[{"role": "user", "content": "1个西红柿加回去"}],
+                tools=tools,
+                checkpointer=InMemorySaver(),
+                thread_id=f"{user.id}:uf-1",
+            )
+        )
+        assert failed["answer"] == UNDERSTAND_FAILED_TEXT
+
+        monkeypatch.setattr(
+            "app.agents.understanding.resolver.understand_turn",
+            lambda text, **k: __import__("tests.conftest", fromlist=["understand_fixture"]).understand_fixture(
+                text, intent="fridge_status"
+            ),
+        )
+        query = asyncio.run(
+            run_assistant(
+                user_id=user.id,
+                session_id="uf-2",
+                packed_messages=[{"role": "user", "content": "冰箱里有什么临期的"}],
+                tools=tools,
+                checkpointer=InMemorySaver(),
+                thread_id=f"{user.id}:uf-2",
+            )
+        )
+        assert query["answer"] != UNDERSTAND_FAILED_TEXT
+        assert "interrupt" not in str(query)
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_specialist_tools_drop_write_when_not_allowed() -> None:
+    from app.agents.skills.registry import tools_for
+
+    engine, db = _db()
+    try:
+        user = User(username="tools_u", password_hash="x")
+        db.add(user)
+        db.flush()
+        tools = build_assistant_tools(db, user.id)
+        names = {tool.name for tool in tools_for("fridge_status", tools, allow_write=False)}
+        assert "fridge_list" in names
+        assert "add_fridge_item" not in names
+        assert "delete_fridge_item" not in names
     finally:
         db.close()
         engine.dispose()

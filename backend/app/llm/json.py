@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import json
-import logging
 import re
 from collections.abc import Iterator
 from typing import Any, TypeVar
@@ -16,13 +15,14 @@ from typing import Any, TypeVar
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
+from app.core.logging import get_logger
 from app.llm.chat import get_chat_model, get_fast_chat_model, get_vision_model
 from app.llm.trace import trace_config
 
 # 这些轻量特征走本机 Ollama 小模型（快、省云端额度）；其余走 DashScope 主模型
-_FAST_FEATURES = frozenset({"assistant_rewrite", "assistant"})
+_FAST_FEATURES = frozenset({"assistant"})
 
-logger = logging.getLogger(__name__)
+logger = get_logger("llm")
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -115,7 +115,7 @@ def invoke_structured(
         bound = model.with_structured_output(schema)
         return _coerce_schema(schema, bound.invoke(messages, config=config))
     except Exception as exc:  # noqa: BLE001
-        logger.warning("structured_output 失败，回落 parse_json：%s", exc)
+        logger.warning("%s structured_output 失败，回落 parse_json：%s", run_name or feature, exc)
         message = model.invoke(
             messages, config=trace_config("chat_json_fallback", feature=feature)
         )
@@ -137,7 +137,7 @@ async def ainvoke_structured(
         bound = _chat_for(feature).with_structured_output(schema)
         return _coerce_schema(schema, await bound.ainvoke(messages, config=config))
     except Exception as exc:  # noqa: BLE001
-        logger.warning("structured_output 失败，回落 parse_json：%s", exc)
+        logger.warning("%s structured_output 失败，回落 parse_json：%s", run_name or feature, exc)
         message = await _chat_for(feature).ainvoke(
             messages, config=trace_config("chat_json_fallback", feature=feature)
         )

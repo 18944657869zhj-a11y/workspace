@@ -92,7 +92,8 @@ class ProfileService:
 
     def get_profile(self, user_id: int) -> dict[str, Any]:
         cached = cache_get(_cache_key(user_id))
-        if cached is not None:
+        # 旧缓存可能还没有 updated_at，记忆中心要展示档案更新时间，缺字段时重新读库。
+        if cached is not None and cached.get("updated_at"):
             return cached
 
         user = self.session.get(UserRow, user_id)
@@ -123,6 +124,7 @@ class ProfileService:
             "daily_targets": targets,
             # 新注册用户默认 False，前端据此强制进入首次填写引导
             "completed": bool(row.profile_completed),
+            "updated_at": row.updated_at.isoformat() if row.updated_at else "",
         }
         # 档案读多写少，缓存 10 分钟；写操作会主动失效
         cache_set(_cache_key(user_id), result, ttl_sec=600)

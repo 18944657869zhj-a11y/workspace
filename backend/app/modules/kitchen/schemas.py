@@ -28,20 +28,3 @@ class DishReplaceOut(BaseModel):
     time_min: int = 0
     calories: int = 0
     steps: list[str] = Field(default_factory=list)
-
-
-class CookingStepOut(BaseModel):
-    """烹饪流程中单个步骤：文本、预计分钟数与小贴士。"""
-
-    text: str = ""
-    minutes: int = 0
-    tip: str = ""
-
-
-class CookingStepsOut(BaseModel):
-    """分步烹饪流程的整体结构化输出。"""
-
-    dish: str = ""
-    prep: list[str] = Field(default_factory=list)
-    steps: list[CookingStepOut] = Field(default_factory=list)
-    total_minutes: int = 0

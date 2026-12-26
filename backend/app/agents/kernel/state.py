@@ -19,15 +19,15 @@ class AssistantState(AgentState):
     previous_workflow: NotRequired[str]  # 上一轮工作流，含糊跟进句可延续
     user_id: NotRequired[int]  # 当前登录用户，工具按此隔离数据
     session_id: NotRequired[str]  # 助手会话 id，checkpoint / 写草稿都按它隔离
+    user_text: NotRequired[str]  # 本轮用户原话，记忆工具用来判断是否明确要求记住
     # 本轮唯一意图决策（IntentDecision.to_dict()）：由 understand 节点产出，下游只读不重算。
     intent_decision: NotRequired[dict[str, Any]]
     # agent_model ⇄ agent_tools 的多轮计数与工具调用序列（供账本与轮次上限使用）。
     agent_rounds: NotRequired[int]
     agent_tool_calls: NotRequired[list[dict[str, Any]]]
-    # 本轮技能工具白名单（账本 skills 段）、预取记录（prefetch 段）、改写信息（rewrite 段）与模型耗时。
+    # 本轮技能工具白名单（账本 skills 段）、预取记录（prefetch 段）与模型耗时。
     skill_tools: NotRequired[list[str]]
     prefetch: NotRequired[dict[str, Any]]
-    rewrite: NotRequired[dict[str, Any]]
     agent_ms: NotRequired[int]
     # 写流程已处理完本轮时置位（旧图兼容字段；新图由守卫与确认卡语义承接）。
     write_handled: NotRequired[bool]

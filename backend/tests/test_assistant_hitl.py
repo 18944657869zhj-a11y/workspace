@@ -123,19 +123,22 @@ def test_patch_profile_keeps_allergens(db, monkeypatch) -> None:
     assert out["height_cm"] == 165
 
 
+def _stream_events(svc: AssistantService, user_id: int, message: str, sid: str) -> list[dict]:
+    async def collect():
+        return [ev async for ev in svc.chat_stream(user_id=user_id, message=message, session_id=sid)]
+
+    return asyncio.run(collect())
+
+
 def test_chat_interrupt_does_not_finish_turn(db, monkeypatch) -> None:
     user = _user(db, "hitl_u")
     svc = AssistantService(db)
     sid = svc.create_session(user.id)["session_id"]
 
-    async def fake_run(**kwargs):
-        return {
-            "interrupted": True,
-            "interrupt": {"action_requests": [{"name": "patch_profile", "args": {"weight_kg": 62}}]},
-            "answer": "",
-        }
+    async def fake_stream(**kwargs):
+        yield ("interrupt", {"action_requests": [{"name": "patch_profile", "args": {"weight_kg": 62}}]})
 
-    monkeypatch.setattr("app.modules.assistant.service.run_assistant", fake_run)
+    monkeypatch.setattr("app.modules.assistant.service.stream_assistant", fake_stream)
     monkeypatch.setattr(
         "app.modules.assistant.service.ProfileService.get_profile",
         lambda self, uid: {"allergens": [], "avoid_foods": [], "preferences": [], "goal": "balanced"},
@@ -144,8 +147,8 @@ def test_chat_interrupt_does_not_finish_turn(db, monkeypatch) -> None:
         "app.modules.assistant.service.load_session",
         lambda *a, **k: {"messages": [], "active_workflow": "", "previous_workflow": ""},
     )
-    out = asyncio.run(svc.chat(user.id, "体重改成 62", session_id=sid))
-    assert out["interrupted"] is True
+    events = _stream_events(svc, user.id, "体重改成 62", sid)
+    assert any(ev.get("type") == "interrupt" for ev in events)
     hist = svc.get_history(user.id, sid)
     assert [m["role"] for m in hist["messages"]] == ["user"]
 
@@ -160,7 +163,7 @@ def test_pending_blocks_new_chat(db, monkeypatch) -> None:
 
     monkeypatch.setattr("app.modules.assistant.service.pending_interrupt", fake_pending)
     with pytest.raises(AppException) as exc:
-        asyncio.run(svc.chat(user.id, "再问一句", session_id=sid))
+        _stream_events(svc, user.id, "再问一句", sid)
     assert exc.value.status_code == 409
 
 
@@ -181,8 +184,12 @@ def test_resume_rejects_other_user(db) -> None:
     a, b = _user(db, "own_a"), _user(db, "own_b")
     svc = AssistantService(db)
     sid = svc.create_session(a.id)["session_id"]
+
+    async def collect():
+        return [ev async for ev in svc.resume_stream(b.id, sid, [{"type": "approve"}])]
+
     with pytest.raises(AppException) as exc:
-        asyncio.run(svc.resume(b.id, sid, [{"type": "approve"}]))
+        asyncio.run(collect())
     assert exc.value.status_code == 404
 
 
@@ -190,12 +197,14 @@ def test_finish_turn_discards_conflict_memory(db, monkeypatch) -> None:
     user = _user(db, "mem_u")
     svc = AssistantService(db)
     sid = svc.create_session(user.id)["session_id"]
-    svc.repo.upsert_memory(user_id=user.id, kind="taste", content="喜欢花生酱", source_session_id=sid)
+    svc.repo.add_memory(
+        user_id=user.id, target="user", kind="taste", content="喜欢花生酱", source_session_id=sid
+    )
 
-    async def fake_run(**kwargs):
-        return {"answer": "已更新", "intent": "profile", "active_workflow": "profile", "sources": [], "meta": {}}
+    async def fake_stream(**kwargs):
+        yield ("result", {"answer": "已更新", "intent": "profile", "active_workflow": "profile", "sources": [], "meta": {}})
 
-    monkeypatch.setattr("app.modules.assistant.service.run_assistant", fake_run)
+    monkeypatch.setattr("app.modules.assistant.service.stream_assistant", fake_stream)
     monkeypatch.setattr(
         "app.modules.assistant.service.ProfileService.get_profile",
         lambda self, uid: {"allergens": ["花生"], "avoid_foods": [], "preferences": [], "goal": "balanced"},
@@ -207,7 +216,7 @@ def test_finish_turn_discards_conflict_memory(db, monkeypatch) -> None:
     monkeypatch.setattr("app.modules.assistant.service.save_session", lambda *a, **k: None)
     monkeypatch.setattr("app.modules.assistant.service.reflect_memories", lambda **k: [])
     monkeypatch.setattr("app.modules.assistant.service.AssistantService._schedule_after_turn", lambda *a, **k: None)
-    asyncio.run(svc.chat(user.id, "我对花生过敏", session_id=sid))
+    _stream_events(svc, user.id, "我对花生过敏", sid)
     svc._discard_conflict_memories(
         user.id,
         {"allergens": ["花生"], "avoid_foods": [], "preferences": [], "goal": "balanced"},
@@ -309,3 +318,62 @@ def test_enrich_marks_missing_targets(db) -> None:
     )
     assert filled[0]["type"] == "edit"
     assert filled[0]["edited_action"]["args"]["draft"]["days"]
+
+
+def test_begin_turn_commits_user_message_before_graph(db, monkeypatch) -> None:
+    user = _user(db, "commit_u")
+    svc = AssistantService(db)
+    sid = svc.create_session(user.id)["session_id"]
+    seen = {"committed": False}
+
+    async def fake_stream(**kwargs):
+        from sqlalchemy import select
+        from app.infra.tables import AssistantMessage
+
+        rows = db.scalars(select(AssistantMessage).where(AssistantMessage.session_id == sid)).all()
+        seen["committed"] = any(m.role == "user" and m.content == "先落库" for m in rows)
+        yield ("result", {"answer": "好", "intent": "guide", "active_workflow": "guide", "sources": [], "meta": {}})
+
+    monkeypatch.setattr("app.modules.assistant.service.stream_assistant", fake_stream)
+    monkeypatch.setattr(
+        "app.modules.assistant.service.ProfileService.get_profile",
+        lambda self, uid: {"allergens": [], "avoid_foods": [], "preferences": [], "goal": "balanced"},
+    )
+    monkeypatch.setattr(
+        "app.modules.assistant.service.load_session",
+        lambda *a, **k: {"messages": [], "active_workflow": "", "previous_workflow": ""},
+    )
+    monkeypatch.setattr("app.modules.assistant.service.save_session", lambda *a, **k: None)
+    monkeypatch.setattr("app.modules.assistant.service.AssistantService._schedule_after_turn", lambda *a, **k: None)
+    _stream_events(svc, user.id, "先落库", sid)
+    assert seen["committed"] is True
+
+
+def test_disconnect_keeps_committed_user_message(db, monkeypatch) -> None:
+    user = _user(db, "drop_u")
+    svc = AssistantService(db)
+    sid = svc.create_session(user.id)["session_id"]
+
+    async def fake_stream(**kwargs):
+        yield ("delta", "半")
+        yield ("delta", "截")
+        yield ("result", {"answer": "不该写完", "intent": "guide", "active_workflow": "guide", "sources": [], "meta": {}})
+
+    monkeypatch.setattr("app.modules.assistant.service.stream_assistant", fake_stream)
+    monkeypatch.setattr(
+        "app.modules.assistant.service.ProfileService.get_profile",
+        lambda self, uid: {"allergens": [], "avoid_foods": [], "preferences": [], "goal": "balanced"},
+    )
+    monkeypatch.setattr(
+        "app.modules.assistant.service.load_session",
+        lambda *a, **k: {"messages": [], "active_workflow": "", "previous_workflow": ""},
+    )
+    async def cut():
+        agen = svc.chat_stream(user_id=user.id, message="断连也不丢", session_id=sid)
+        await agen.__anext__()
+        await agen.aclose()
+
+    asyncio.run(cut())
+    hist = svc.get_history(user.id, sid)
+    assert [m["role"] for m in hist["messages"]] == ["user"]
+    assert hist["messages"][0]["content"] == "断连也不丢"

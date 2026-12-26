@@ -131,12 +131,6 @@ export async function loadLatestPlan() {
   return d
 }
 
-export async function generateMealPlan(planType = 'day', useFridge = true) {
-  const d = await post('/meal-plan/generate', { plan_type: planType, use_fridge: useFridge })
-  if (d?.code === 0) store.mealPlan = d.data
-  return d
-}
-
 export async function previewMealPlan(planType = 'week', useFridge = true) {
   return post('/meal-plan/preview', { plan_type: planType, use_fridge: useFridge })
 }
@@ -145,10 +139,6 @@ export async function saveMealPlan(draft) {
   const d = await post('/meal-plan/save', draft || {})
   if (d?.code === 0) store.mealPlan = d.data
   return d
-}
-
-export async function replacePlanItem(itemId, reason = '换个口味') {
-  return post(`/meal-plan/items/${itemId}/replace`, { reason })
 }
 
 export async function previewReplacePlanItem(itemId, reason = '换个口味') {
@@ -362,14 +352,6 @@ export async function askKnowledge(question, topK = 4) {
   return { offline: true, message: d?.message || '问答服务暂不可用' }
 }
 
-export async function askAssistant(message, sessionId = null) {
-  const body = { message }
-  if (sessionId) body.session_id = sessionId
-  const d = await post('/assistant/chat', body)
-  if (d?.code === 0) return d.data
-  return { offline: true, answer: d?.message || '助手暂不可用', intent: 'guide', sources: [] }
-}
-
 export async function streamAssistant(message, sessionId, onEvent) {
   const body = { message }
   if (sessionId) body.session_id = sessionId
@@ -421,6 +403,14 @@ export async function updateMemory(memoryId, payload) {
 
 export async function deleteMemory(memoryId) {
   return del(`/assistant/memories/${memoryId}`)
+}
+
+export async function adoptMemory(memoryId) {
+  return post(`/assistant/memories/${memoryId}/adopt`, {})
+}
+
+export async function observeMemory(memoryId) {
+  return post(`/assistant/memories/${memoryId}/observe`, {})
 }
 
 export async function loadFridge() {

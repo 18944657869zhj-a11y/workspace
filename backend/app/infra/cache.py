@@ -81,6 +81,17 @@ def cache_set(key: str, value: Any, ttl_sec: int = 300) -> None:
         _mem_cache[key] = (time.monotonic() + ttl_sec, raw)
 
 
+def set_nx(key: str, value: str, ttl_sec: int) -> bool | None:
+    """SET NX PX/EX：True 抢到，False 已被占用，None 表示 Redis 不可用。"""
+    client = _get_redis()
+    if client is None:
+        return None
+    try:
+        return bool(client.set(key, value, nx=True, ex=ttl_sec))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def cache_delete(key: str) -> None:
     client = _get_redis()
     if client is not None:
@@ -103,22 +114,38 @@ def redis_ready() -> bool:
         return False
 
 
+# 滑动窗口限流 Lua：检查与写入原子执行，超限时不写入，避免被拒请求继续延长窗口
+_RATE_LIMIT_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+    return 0
+end
+redis.call('ZADD', key, now, member)
+redis.call('EXPIRE', key, window)
+return 1
+"""
+
+
 def check_rate_limit(key: str, limit: int, window_sec: int = 60) -> bool:
     """滑动窗口限流：返回 True 表示允许放行，False 表示超限。"""
     if limit <= 0:
         return True
     now = time.time()
     client = _get_redis()
-    # Redis 侧用有序集合实现滑动窗口：先删窗口外旧记录，再按当前数量判定
+    # Redis 侧用 ZSET + Lua 原子实现滑动窗口：先删窗口外旧记录，未超限才记录本次请求
     if client is not None:
         try:
-            pipe = client.pipeline()
-            pipe.zremrangebyscore(key, 0, now - window_sec)
-            pipe.zcard(key)
-            pipe.zadd(key, {f"{now}:{time.monotonic_ns()}": now})
-            pipe.expire(key, window_sec)
-            _, count, _, _ = pipe.execute()
-            return int(count) < limit
+            member = f"{now}:{time.monotonic_ns()}"
+            allowed = client.eval(
+                _RATE_LIMIT_LUA, 1, key, now, window_sec, limit, member
+            )
+            return bool(int(allowed))
         except Exception:  # noqa: BLE001
             pass
     with _lock:

@@ -7,17 +7,20 @@ get_profile 只读；patch_profile 支持整列覆盖与 _add/_remove 增量两�
 from __future__ import annotations
 
 from langchain_core.tools import BaseTool, tool
-from sqlalchemy.orm import Session
 
+from app.infra.db import SessionProvider, open_session
+from app.modules.assistant.memory_ops import profile_with_live_avoids
 from app.modules.profile.service import ProfileService
 from app.tools.common import json_tool
 
 
-def profile_tools(session: Session, user_id: int) -> list[BaseTool]:
+def profile_tools(provider: SessionProvider, user_id: int) -> list[BaseTool]:
     @tool
     def get_profile() -> str:
         """读取当前用户健康档案与每日营养目标。"""
-        return json_tool(ProfileService(session).get_profile(user_id))
+        with open_session(provider) as session:
+            data = profile_with_live_avoids(session, user_id, ProfileService(session).get_profile(user_id))
+        return json_tool(data)
 
     @tool
     def patch_profile(
@@ -40,8 +43,8 @@ def profile_tools(session: Session, user_id: int) -> list[BaseTool]:
     ) -> str:
         """修改健康档案任意字段。先合并当前档案再保存，写入前需用户确认。"""
         # None 表示本次不改该字段；三个列表支持整列替换与增删两类操作，由 service 层合并
-        return json_tool(
-            ProfileService(session).patch_profile(
+        with open_session(provider) as session:
+            data = ProfileService(session).patch_profile(
                 user_id,
                 {
                     "nickname": nickname,
@@ -62,6 +65,6 @@ def profile_tools(session: Session, user_id: int) -> list[BaseTool]:
                     "preferences_remove": preferences_remove,
                 },
             )
-        )
+        return json_tool(data)
 
     return [get_profile, patch_profile]

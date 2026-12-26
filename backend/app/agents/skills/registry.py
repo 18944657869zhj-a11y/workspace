@@ -25,23 +25,6 @@ class SkillSpec:
     prefetch: tuple[PrefetchStep, ...] = ()
     fixed_response: str = ""  # refuse_or_handoff / label 走固定响应，不跑模型
 
-    # 旧图（回滚开关）兼容属性：从 prompts/ 读取组装后的提示词。
-    @property
-    def prompt(self) -> str:
-        if not self.prompt_file:
-            return ""
-        from app.agents.skills.loader import system_prompt
-
-        return system_prompt(self.intent)
-
-    @property
-    def needs_load(self) -> bool:
-        return bool(self.prefetch)
-
-    @property
-    def fixed(self) -> bool:
-        return bool(self.fixed_response)
-
 
 def _p(tool: str, args: dict[str, Any] | None = None, key: str = "") -> PrefetchStep:
     return PrefetchStep(tool=tool, args=dict(args or {}), key=key)
@@ -137,7 +120,7 @@ SKILLS: tuple[SkillSpec, ...] = (
         ),
     ),
     SkillSpec("shiyun", "shiyun.md", ("shiyun_today", "manage_memory"), (_p("shiyun_today", key="shiyun"),)),
-    SkillSpec("chitchat", "chitchat.md", ()),
+    SkillSpec("chitchat", "chitchat.md", ("manage_memory",)),
     SkillSpec("label", "", (), fixed_response="label"),
     SkillSpec("refuse_or_handoff", "", (), fixed_response="refuse_or_handoff"),
 )
@@ -145,7 +128,25 @@ SKILLS: tuple[SkillSpec, ...] = (
 SKILL_BY_INTENT: dict[str, SkillSpec] = {item.intent: item for item in SKILLS}
 
 
-def tools_for(intent: str, tools: list) -> list:
+_WRITE_TOOL_NAMES = frozenset(
+    {
+        "add_fridge_item",
+        "update_fridge_item",
+        "delete_fridge_item",
+        "log_meal",
+        "clone_meal",
+        "delete_meal",
+        "patch_profile",
+        "preview_meal_plan",
+        "save_meal_plan",
+        "preview_replace_plan_item",
+        "apply_replace_plan_item",
+        "save_weekly_report",
+    }
+)
+
+
+def tools_for(intent: str, tools: list, *, allow_write: bool = True) -> list:
     """按技能目录取工具。同名工具优先用 guarded 写工具，确认前不会直接落库。"""
     spec = SKILL_BY_INTENT.get(intent)
     # 未注册意图、固定响应和闲聊都没有工具权限，直接返回空集是最小授权默认值。
@@ -157,8 +158,8 @@ def tools_for(intent: str, tools: list) -> list:
         guarded = bool((getattr(tool, "metadata", None) or {}).get("guarded"))
         if prev is None or guarded:
             named[tool.name] = tool
-    return [named[name] for name in spec.tool_names if name in named]
-
-
-def skill_spec(intent: str) -> SkillSpec | None:
-    return SKILL_BY_INTENT.get(intent)
+    names = [name for name in spec.tool_names if name in named]
+    # 专科查询轮去掉写工具，漏判时不能再走进旧抽槽写流程。
+    if not allow_write:
+        names = [name for name in names if name not in _WRITE_TOOL_NAMES]
+    return [named[name] for name in names]

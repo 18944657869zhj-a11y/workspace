@@ -24,28 +24,11 @@ from langgraph.types import Command, Interrupt
 logger = logging.getLogger("assistant.runtime")
 
 from app.agents.kernel.context import bind_call
-from app.agents.kernel.result import (
-    claimed_write_without_commit,
-    last_ai_text,
-    result_payload,
-    sources_from_tools,
-)
+from app.agents.kernel.result import result_payload
 from app.agents.kernel.streams import buffer_write_turn, visible_stream_text
 from app.agents.observability.ledger import ledger_for_result, publish_ledger, reset_turn_observability
-from app.agents.safety.verifier import ground_answer
 from app.agents.writes.contract import WRITE_TOOLS
 from app.llm.trace import trace_config
-
-# 兼容导出：结果提取/守卫/数值核验已迁至 kernel.result 与 safety.verifier，保留旧导入路径。
-__all__ = [
-    "bind_call",
-    "claimed_write_without_commit",
-    "ground_answer",
-    "last_ai_text",
-    "result_payload",
-    "sources_from_tools",
-    "visible_stream_text",
-]
 
 
 def last_user_text(messages: list[Any]) -> str:
@@ -203,7 +186,7 @@ def graph_config(user_id: int, session_id: str, thread_id: str) -> dict[str, Any
 
 def _last_packed_user(packed_messages: list[dict[str, Any]]) -> str:
     """从已打包的模型上下文里取最后一条用户话。"""
-    # 使用打包后的末条用户话，可与 rewrite 后的实际图输入保持一致。
+    # 使用打包后的末条用户话，与进图原话保持一致。
     for item in reversed(packed_messages or []):
         if item.get("role") == "user":
             return str(item.get("content") or "")
@@ -232,7 +215,6 @@ async def prepare_run(
     active_workflow: str,
     checkpointer: Any,
     thread_id: str,
-    rewrite_meta: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any], dict[str, Any] | None]:
     """准备本轮运行：绑工具、组图；若 checkpoint 上有确认卡或未跑完，返回续跑信号。"""
     reset_turn_observability()
@@ -274,7 +256,6 @@ async def prepare_run(
         "session_id": session_id,
         "active_workflow": active_workflow or "",
         "previous_workflow": previous_workflow or "",
-        "rewrite": rewrite_meta or {"changed": False, "ms": 0},
     }
     # 再绑完整 payload，保证首个 load/专科工具能读取与图一致的 user/session/intent 状态。
     bind_call(state=payload)
@@ -315,7 +296,6 @@ async def run_assistant(
     active_workflow: str = "",
     checkpointer: Any = None,
     thread_id: str = "",
-    rewrite_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """非流式跑一轮助手：可能直接返回确认卡，否则返回最终回答。"""
     # prepare_run 的三类 payload 分别是新输入、从 checkpoint 续跑的 None、已有 HITL 的内部信号。
@@ -328,7 +308,6 @@ async def run_assistant(
         active_workflow=active_workflow,
         checkpointer=checkpointer,
         thread_id=thread_id,
-        rewrite_meta=rewrite_meta,
     )
     if isinstance(payload, dict) and payload.get("__hitl__"):
         # 已存在确认卡时只重发卡片，不再次 ainvoke，防止用户的新消息被混入暂停图。
@@ -378,7 +357,6 @@ async def stream_assistant(
     active_workflow: str = "",
     checkpointer: Any = None,
     thread_id: str = "",
-    rewrite_meta: dict[str, Any] | None = None,
 ) -> AsyncIterator[tuple[str, Any]]:
     """流式跑一轮：先可能吐 interrupt，再吐 delta，最后吐 result。"""
     # 事件协议由运行时固定为 interrupt/delta/result，AssistantService 再转换成对应 SSE 事件。
@@ -391,7 +369,6 @@ async def stream_assistant(
         active_workflow=active_workflow,
         checkpointer=checkpointer,
         thread_id=thread_id,
-        rewrite_meta=rewrite_meta,
     )
     if isinstance(payload, dict) and payload.get("__hitl__"):
         # 待确认会话只推 interrupt 并结束，不发送 result，避免上层把空答案写入账本。

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.agents.kernel.runtime import invoke_tool
-from app.agents.writes.extract import match_plan_item, parse_meal_type
+from app.agents.writes.extract import match_plan_item
 from app.agents.writes.messages import _ask, _card
 from app.tools.draft import last_plan_draft, remember_plan_draft
 
@@ -20,9 +20,7 @@ async def prepare_meal_plan(ctx: dict[str, Any], action: str) -> dict[str, Any]:
     # 保存优先复用最近预览草稿；没有有效草稿时，两种动作都先走只读预览。
     draft = last_plan_draft(user_id) if action == "save_meal_plan" else None
     if not (isinstance(draft, dict) and draft.get("days")):
-        plan_type = extracted.get("plan_type") if extracted.get("plan_type") in {"day", "week"} else (
-            "week" if "周" in text else "day"
-        )
+        plan_type = extracted.get("plan_type") if extracted.get("plan_type") in {"day", "week"} else "day"
         preview = named.get("preview_meal_plan")
         if preview is None:
             return _ask("现在没法生成膳食方案，请稍后再试。")
@@ -42,7 +40,7 @@ async def prepare_replace_plan_item(ctx: dict[str, Any]) -> dict[str, Any]:
     # 替换目标必须是已保存方案里的唯一真实项，预览草稿自身没有可替换的数据库 id。
     item = match_plan_item(
         plan,
-        meal_type=str(extracted.get("meal_type") or parse_meal_type(text)),
+        meal_type=str(extracted.get("meal_type") or ""),
         dish_name=str(extracted.get("dish_name") or ""),
     )
     if item is None or not item.get("id"):

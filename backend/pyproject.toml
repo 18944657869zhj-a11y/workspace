@@ -3,7 +3,10 @@ name = "workspace"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    "aio-pika>=9.5.0",
+    "cryptography>=51.0.1",
     "fastapi>=0.168.0",
+    "httpx>=0.28.0",
     "langchain>=1.7.0",
     "langchain-milvus>=0.4.0",
     "langchain-ollama>=1.2.0",
@@ -35,13 +38,29 @@ intent = [
     "scikit-learn>=1.4.0",
 ]
 
+[tool.pyrefly]
+# backend 是包根（app/ 在顶层）
+search-path = ["."]
+
+# 放松 Pyrefly 的严格风格规则，避免项目大量 Any/FastAPI 依赖注入被标红
+[tool.pyrefly.errors]
+explicit-any = "warn"
+implicit-bool = "warn"
+unannotated-return = "warn"
+implicit-any-parameter = "warn"
+unknown-variable-type = "warn"
+unknown-argument-type = "warn"
+unknown-attribute-access = "warn"
+unknown-return-type = "warn"
+unused-call-result = "warn"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 
 [[tool.uv.index]]
-url = "https://pypi.org/simple"
-
-[[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
+
+[[tool.uv.index]]
+url = "https://pypi.org/simple"

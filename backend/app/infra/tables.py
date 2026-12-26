@@ -15,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -306,23 +307,6 @@ class WeeklyReport(AuditMixin, Base):
     report_json: Mapped[str] = mapped_column(Text, default="{}", comment="周报结构化内容 JSON")
 
 
-class KbParentChunk(AuditMixin, Base):
-    """知识库父块表：按章节存原文，子块命中后回这里取完整上下文。"""
-
-    __tablename__ = "kb_parent_chunks"
-    __table_args__ = {"comment": "知识库父块表"}
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, comment="父块ID（来源+章节哈希，幂等）")
-    source: Mapped[str] = mapped_column(String(200), index=True, comment="来源文档名")
-    section: Mapped[str] = mapped_column(String(300), comment="章节标题")
-    page_start: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="起始物理页码")
-    page_end: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="结束物理页码")
-    content: Mapped[str] = mapped_column(
-        Text().with_variant(MEDIUMTEXT(), "mysql"), comment="章节正文（含表格 HTML）"
-    )
-    source_url: Mapped[str] = mapped_column(String(500), default="", comment="官方原件链接")
-
-
 class AssistantSession(AuditMixin, Base):
     """助手会话：列表/标题/摘要；对话原文在 assistant_messages。"""
 
@@ -376,7 +360,10 @@ class UserMemory(AuditMixin, Base):
     kind: Mapped[str] = mapped_column(String(40), default="other", comment="事实类别 taste / avoid / habit / other")
     content: Mapped[str] = mapped_column(String(1000), comment="事实内容")
     source_session_id: Mapped[str] = mapped_column(String(36), default="", comment="来源会话ID")
-    status: Mapped[str] = mapped_column(String(20), default="active", comment="active / discarded")
+    status: Mapped[str] = mapped_column(String(20), default="active", comment="active / candidate / discarded")
+    # source=explicit/manual 表示用户明确说过或亲手添加；inferred 表示模型推断，确认前不能当事实。
+    source: Mapped[str] = mapped_column(String(20), default="explicit", comment="explicit / inferred / manual")
+    sensitivity: Mapped[str] = mapped_column(String(20), default="preference", comment="preference / safety / health")
 
 
 class UsageRecord(AuditMixin, Base):
@@ -396,3 +383,27 @@ class UsageRecord(AuditMixin, Base):
     payload_json: Mapped[str] = mapped_column(
         Text().with_variant(MEDIUMTEXT(), "mysql"), default="{}", comment="生成结果结构化 JSON"
     )
+
+
+class TaskOutbox(AuditMixin, Base):
+    """本地消息表：业务提交与 MQ 投递同事务，由 Relay 至少一次投递。"""
+
+    __tablename__ = "task_outbox"
+    __table_args__ = (
+        Index("ix_task_outbox_status_retry_id", "status", "next_retry_at", "id"),
+        {"comment": "异步任务本地消息表"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="主键")
+    task_id: Mapped[str] = mapped_column(String(36), unique=True, index=True, comment="消息 ID")
+    exchange_name: Mapped[str] = mapped_column(String(100), default="", comment="交换机")
+    routing_key: Mapped[str] = mapped_column(String(100), default="", index=True, comment="路由 key 兼任务类型")
+    payload_json: Mapped[str] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), default="{}", comment="消息内容 JSON"
+    )
+    status: Mapped[str] = mapped_column(String(16), default="pending", comment="pending/sending/sent/failed/acked")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, comment="投递尝试次数")
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="下次可投递时间")
+    last_error: Mapped[str] = mapped_column(String(500), default="", comment="最近失败原因")
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="发送成功时间")
+    acked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="消费签收时间")

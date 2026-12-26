@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
+from app.common.concurrency import agent_limiter
 from app.common.response import success
 from app.common.sse import error_event
 from app.common.upload import enforce_llm_rate_limit
@@ -35,26 +36,6 @@ def _checkpointer(request: Request) -> Any:
     return getattr(request.app.state, "checkpointer", None)
 
 
-@router.post("/api/assistant/chat", summary="健康 AI 助手对话")
-async def assistant_chat(
-    payload: AssistantChatIn,
-    request: Request,
-    user: UserRow = Depends(get_current_user),
-) -> dict[str, Any]:
-    # 按用户维度做 LLM 频率限制，防止助手接口被刷
-    enforce_llm_rate_limit(user.id, "assistant")
-    with session_scope() as session:
-        # 去掉首尾空白后再交给服务层，避免空白消息进入历史与摘要
-        data = await AssistantService(session, _checkpointer(request)).chat(
-            user_id=user.id,
-            message=payload.message.strip(),
-            session_id=payload.session_id,
-            debug=payload.debug,
-        )
-    # 可能被 interrupt 打断返回 interrupted=True，由前端弹确认卡
-    return success(data)
-
-
 @router.post(
     "/api/assistant/chat/stream",
     summary="健康 AI 助手流式对话",
@@ -73,8 +54,12 @@ async def assistant_chat_stream(
         sid = AssistantService(session, checkpointer)._ensure_session(user.id, payload.session_id).id
 
     try:
-        with session_scope() as session:
-            async for event in AssistantService(session, checkpointer).chat_stream(
+        async with agent_limiter.slot() as acquired:
+            if not acquired:
+                err = error_event("当前咨询人数较多，请稍后再试", code=42900)
+                yield ServerSentEvent(data=err, event="error")
+                return
+            async for event in AssistantService(session_scope, checkpointer).chat_stream(
                 user_id=user.id,
                 message=message,
                 session_id=sid,
@@ -86,23 +71,6 @@ async def assistant_chat_stream(
         # 流已开始后不能抛 HTTP 异常，只能以 error 事件告知前端
         err = error_event(str(exc))
         yield ServerSentEvent(data=err, event="error")
-
-
-@router.post("/api/assistant/chat/resume", summary="确认或取消助手写操作")
-async def assistant_chat_resume(
-    payload: AssistantResumeIn,
-    request: Request,
-    user: UserRow = Depends(get_current_user),
-) -> dict[str, Any]:
-    enforce_llm_rate_limit(user.id, "assistant")
-    with session_scope() as session:
-        # decisions 经服务层归一化后恢复被 interrupt 的图，确认后才会真正落库
-        data = await AssistantService(session, _checkpointer(request)).resume(
-            user_id=user.id,
-            session_id=payload.session_id,
-            decisions=payload.decisions,
-        )
-    return success(data)
 
 
 @router.post(
@@ -118,8 +86,12 @@ async def assistant_chat_resume_stream(
     enforce_llm_rate_limit(user.id, "assistant")
     checkpointer = _checkpointer(request)
     try:
-        with session_scope() as session:
-            async for event in AssistantService(session, checkpointer).resume_stream(
+        async with agent_limiter.slot() as acquired:
+            if not acquired:
+                err = error_event("当前咨询人数较多，请稍后再试", code=42900)
+                yield ServerSentEvent(data=err, event="error")
+                return
+            async for event in AssistantService(session_scope, checkpointer).resume_stream(
                 user_id=user.id,
                 session_id=payload.session_id,
                 decisions=payload.decisions,
@@ -166,8 +138,7 @@ async def session_pending(
     user: UserRow = Depends(get_current_user),
 ) -> dict[str, Any]:
     # 页面刷新后前端据此还原确认卡，pending 内含补全后的 action_requests
-    with session_scope() as session:
-        pending = await AssistantService(session, _checkpointer(request)).get_pending(user.id, session_id)
+    pending = await AssistantService(session_scope, _checkpointer(request)).get_pending(user.id, session_id)
     return success({"pending": pending})
 
 
@@ -202,9 +173,32 @@ def create_assistant_memory(
         data = AssistantService(session, _checkpointer(request)).add_memory_entry(
             user.id,
             target=payload.target or "",
-            kind=payload.kind,
+            kind=payload.kind or "",
             content=payload.content,
+            confirmed=payload.confirmed,
         )
+    return success(data)
+
+
+@router.post("/api/assistant/memories/{memory_id}/adopt", summary="采用待确认记忆")
+def adopt_assistant_memory(
+    memory_id: int,
+    request: Request,
+    user: UserRow = Depends(get_current_user),
+) -> dict[str, Any]:
+    with session_scope() as session:
+        data = AssistantService(session, _checkpointer(request)).adopt_memory_entry(user.id, memory_id)
+    return success(data)
+
+
+@router.post("/api/assistant/memories/{memory_id}/observe", summary="继续观察待确认记忆")
+def observe_assistant_memory(
+    memory_id: int,
+    request: Request,
+    user: UserRow = Depends(get_current_user),
+) -> dict[str, Any]:
+    with session_scope() as session:
+        data = AssistantService(session, _checkpointer(request)).observe_memory_entry(user.id, memory_id)
     return success(data)
 
 

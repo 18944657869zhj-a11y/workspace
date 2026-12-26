@@ -6,56 +6,17 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from typing import Any
-
-from pydantic import BaseModel, Field, ValidationError
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.types import interrupt
 
 from app.agents.kernel.runtime import invoke_tool, last_user_text
-from app.agents.writes.contract import WRITE_LABELS, WRITE_TOOLS
-from app.agents.writes.policy import (
-    _MEAL_NOT_LOG,
-    cached_write_decision,
-    fridge_delete_followup,
-    is_query_turn,
-    write_action,
-)
-from app.agents.writes.extract import (
-    LOCATIONS,
-    MEAL_EN,
-    PROFILE_LISTS,
-    PROFILE_SCALARS,
-    clean_add_name,
-    fridge_delete_state,
-    llm_extract,
-    merge_extract,
-    named_fridge_items,
-    needs_llm,
-    parse_day,
-    parse_expiry,
-    parse_meal_type,
-    fill_meal_weights,
-    foods_from_meal_text,
-    fridge_add_name,
-    fridge_delete_ask,
-    fridge_quantity,
-    infer_fridge_category,
-    match_fridge_item,
-    match_meal,
-    match_plan_item,
-    relative_weight_kg,
-    resolve_fridge_delete,
-    rule_extract,
-)
+from app.agents.writes.contract import WRITE_TOOLS, tool_args, validate_write_args
 from app.infra.cache import cache_delete, cache_get, cache_set
-from app.agents.writes.contract import tool_args, validate_write_args
-from app.agents.writes.messages import _ASK, _SUCCESS_OK, _ask, _card, _cards, _tools
+from app.agents.writes.messages import _SUCCESS_OK, _tools
 from app.agents.writes.prepare import prepare_write
-from app.tools.draft import last_plan_draft, remember_plan_draft
 
 logger = logging.getLogger("assistant.write")
 
@@ -278,36 +239,12 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
     intent = str(state.get("intent") or state.get("active_workflow") or "")
     messages = list(state.get("messages") or [])
     current = last_user_text(messages)
-    # guarded 写工具可能已把整理好的字段放进 payload，或显式指定动作（如补答句本身没有动词）。
-    forced_action = str(state.get("forced_write_action") or "")
-    payload = str(state.get("write_payload") or "").strip()
-    effective_action = forced_action or write_action(intent, current)
-    # 本轮已带食材名时只用本轮，避免上一句「添加食材吗」污染抽取；跟进句缺名字再看近几轮。
-    recent = _recent_user_text(messages) or current
-    # 有指代且本轮无食材名时才启用近期上下文，防止旧食物名覆盖新指令。
-    follow_up = bool(re.search(r"(这个|那个|它|刚才)", current)) and not fridge_add_name(current)
+    decision = state.get("intent_decision") if isinstance(state.get("intent_decision"), dict) else {}
+    slots = decision.get("slots") if isinstance(decision.get("slots"), dict) else {}
+    # guarded 写工具可显式指定动作；槽位来自本轮理解，不再从原话规则抽取。
+    forced_action = str(state.get("forced_write_action") or decision.get("write_action") or "")
     draft = last_write_draft(user_id, session_id)
-    # 记餐“没记上/不知道克重”等续答需要带历史，冰箱则只对未完成删除草稿开放同类续接。
-    meal_follow = intent == "meals" and (
-        bool(draft) or bool(_MEAL_NOT_LOG.search(current))
-    )
-    fridge_follow = (
-        intent == "fridge_status"
-        and isinstance(draft, dict)
-        and draft.get("action") == "delete_fridge_item"
-        and fridge_delete_followup(current)
-    )
-    if follow_up or meal_follow or fridge_follow or (
-        effective_action == "add_fridge_item" and not fridge_add_name(current)
-    ):
-        # 只有明确跟进场景使用多行 recent，其余情况让当前原话拥有最高优先级。
-        text = recent
-    else:
-        text = current or recent
-    # payload 是模型整理好的完整摘要（如「蛋糕，数量1个，到期日期2026-12-23」），追加为抽取文本。
-    # 删除动作不追加：模型常把库存现状写进 payload（如「2个」），会污染按用户原话解析的删除件数。
-    if payload and effective_action != "delete_fridge_item":
-        text = f"{text}\n{payload}" if text else payload
+    text = current
     key = write_cache_key(user_id, session_id)
     prepared = cache_get(key)
     # 缓存必须对应当前用户原话且是合法写动作，过期或其它中断留下的卡片不能复用。
@@ -320,6 +257,7 @@ async def run_write(state: dict[str, Any], tools: list[BaseTool]) -> dict[str, A
             cache_text=current,
             draft=draft,
             forced_action=forced_action,
+            extracted=slots,
         )
         if prepared.get("ask"):
             saved = prepared.get("draft")

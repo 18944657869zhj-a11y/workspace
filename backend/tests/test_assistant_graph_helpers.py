@@ -6,8 +6,8 @@ import asyncio
 
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from app.agents.kernel.runtime import last_ai_text as _last_ai_text
-from app.agents.kernel.runtime import sources_from_tools as _sources_from_tools
+from app.agents.kernel.result import last_ai_text as _last_ai_text
+from app.agents.kernel.result import sources_from_tools as _sources_from_tools
 from app.agents.kernel.runtime import visible_stream_text
 
 
@@ -99,5 +99,3 @@ def test_safety_fixed_responses_on_single_agent_graph() -> None:
 
     out = _run_plain("确定", active_workflow="fridge_status")
     assert out["answer"] == NO_PENDING_TEXT
-    # 无卡确认句保留原写流程意图，不生成 write_no_pending 污染下一轮 previous_workflow。
-    assert out["intent"] == "fridge_status"

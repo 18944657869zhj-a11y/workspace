@@ -13,15 +13,16 @@ from typing import Any
 from urllib.parse import urlparse
 
 from app.agents.understanding.intent_bert import warmup_bert
-from app.llm.chat import warmup_fast_chat_model
-from app.rag.vector_store import warmup_embeddings
 from app.common.exceptions import AppException
 from app.common.response import failure
 from app.core.config import get_settings
-from app.core.logging import configure_logging, get_logger
+from app.core.logging import configure_logging, get_logger, reset_request_id, set_request_id
 from app.infra.cache import redis_ready
 from app.infra.checkpointer import checkpointer_lifespan
 from app.infra.db import init_db, session_scope
+from app.infra.outbox import start_relay, stop_relay
+from app.infra.task_queue import start_worker, stop_worker
+from app.llm.chat import close_http_clients, warmup_fast_chat_model
 from app.modules.assistant.router import router as assistant_router
 from app.modules.auth.router import router as auth_router
 from app.modules.fridge.router import router as fridge_router
@@ -34,11 +35,14 @@ from app.modules.profile.router import router as profile_router
 from app.modules.recognize.router import router as recognize_router
 from app.modules.shiyun.router import router as shiyun_router
 from app.modules.usage.router import router as usage_router
+from app.rag import close_rag, init_rag, warmup_embeddings
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
- 
+from starlette.responses import StreamingResponse
+from uuid import uuid4
+
 # 模块导入阶段完成配置解析与日志初始化，保证后续各模块取 logger 时格式已就绪
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -50,20 +54,30 @@ async def lifespan(app: FastAPI):
     """启动时建表（幂等）。数据库不可用则启动失败，避免带病运行。"""
     logger.info("应用启动中：%s", settings.app_name)
     init_db()
-    # 预热三项较重资源（BERT 意图模型、嵌入模型、本机小模型），失败只降级不阻断启动
+    # 预热较重资源（BERT、嵌入模型、Milvus、本机小模型），失败只降级不阻断启动
     bert_ok = warmup_bert()
     embed_ok = warmup_embeddings()
+    milvus_ok = init_rag()
     fast_ok = warmup_fast_chat_model()
     logger.info(
-        "数据库就绪，BERT=%s embedding=%s 小模型=%s，服务可接收请求",
+        "数据库就绪，BERT=%s embedding=%s milvus=%s 小模型=%s，服务可接收请求",
         "已加载" if bert_ok else "未加载",
         "已加载" if embed_ok else "未加载",
+        "已连接" if milvus_ok else "未连接",
         "已加载" if fast_ok else "未加载",
     )
     # 检查点 saver 挂到 app.state，供助手路由经 _checkpointer(request) 取用
-    async with checkpointer_lifespan() as saver:
-        app.state.checkpointer = saver
-        yield
+    try:
+        async with checkpointer_lifespan() as saver:
+            app.state.checkpointer = saver
+            await start_worker()
+            await start_relay()
+            yield
+            await stop_relay()
+            await stop_worker()
+            await close_http_clients()
+    finally:
+        close_rag()
     logger.info("应用已关闭")
 
 
@@ -111,13 +125,41 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     """记录每个请求的方法、路径、状态码与耗时，慢接口排障靠它。"""
+    # 浏览器预检没有业务语义，打出来只会淹没真正的请求
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    token = set_request_id(uuid4().hex[:8])
     start = time.perf_counter()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        reset_request_id(token)
+        raise
+    if isinstance(response, StreamingResponse):
+        # 流式接口的 call_next 只代表开始吐流，总耗时要等 body 迭代结束再记
+        logger.info("%s %s start", request.method, request.url.path)
+        inner = response.body_iterator
+
+        async def _logged_stream():
+            try:
+                async for chunk in inner:
+                    yield chunk
+            finally:
+                cost_ms = (time.perf_counter() - start) * 1000
+                logger.info(
+                    "%s %s -> %s (%.0f ms)",
+                    request.method, request.url.path, response.status_code, cost_ms,
+                )
+                reset_request_id(token)
+
+        response.body_iterator = _logged_stream()
+        return response
     cost_ms = (time.perf_counter() - start) * 1000
     logger.info(
         "%s %s -> %s (%.0f ms)",
         request.method, request.url.path, response.status_code, cost_ms,
     )
+    reset_request_id(token)
     return response
 
 

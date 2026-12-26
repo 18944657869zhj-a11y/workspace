@@ -25,18 +25,6 @@ from app.modules.profile.service import ProfileService
 router = APIRouter(tags=["厨房助手"])
 
 
-@router.post("/api/what-to-eat/recipes")
-def what_to_eat(
-    meal_type: str = Form("lunch"),
-    people_count: int = Form(1),
-    user: UserRow = Depends(get_current_user),
-) -> dict[str, Any]:
-    enforce_llm_rate_limit(user.id, "recipes")
-    with session_scope() as session:
-        data = KitchenService(session).suggest_recipes(meal_type, people_count, user_id=user.id)
-    return success(data)
-
-
 @router.post("/api/what-to-eat/recipes/stream", response_class=EventSourceResponse)
 async def what_to_eat_stream(
     meal_type: str = Form("lunch"),
@@ -44,7 +32,6 @@ async def what_to_eat_stream(
     ingredients: str = Form(""),
     skill: str = Form(""),
     followup: str = Form(""),
-    thread_id: str = Form(""),
     mode: str = Form("eat"),
     dishes: int = Form(3),
     user: UserRow = Depends(get_current_user),
@@ -59,7 +46,6 @@ async def what_to_eat_stream(
             ingredients,
             skill,
             followup,
-            thread_id,
             mode,
             dishes,
         ):
@@ -106,16 +92,6 @@ def order_check(
     return success(KitchenService().check_menu(image_bytes))
 
 
-@router.post("/api/cooking/steps")
-def cooking_steps(
-    dish_name: str = Form(...),
-    ingredients: str = Form(""),
-    user: UserRow = Depends(get_current_user),
-) -> dict[str, Any]:
-    enforce_llm_rate_limit(user.id, "cooking")
-    return success(KitchenService().cooking_steps(dish_name, ingredients))
-
-
 @router.post("/api/label/check", summary="食查查：配料表识别与过敏原硬拦截")
 def label_check(
     image: UploadFile = File(...),
@@ -125,7 +101,9 @@ def label_check(
     image_bytes, _ = read_validated_image(image)
     # 从档案取过敏原与忌口注入安全工作流，避免前端可伪造的宽松参数
     with session_scope() as session:
-        prof = ProfileService(session).get_profile(user.id)
+        from app.modules.assistant.memory_ops import profile_with_live_avoids
+
+        prof = profile_with_live_avoids(session, user.id, ProfileService(session).get_profile(user.id))
     return success(
         KitchenService().check_label(
             image_bytes,
